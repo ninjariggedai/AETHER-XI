@@ -100,7 +100,7 @@ jobs:
           print("Native node startup, identity initialization, command loop, and clean exit passed.")
           PY
 
-      - name: Test authenticated two-node encrypted delivery
+      - name: Test three-node multi-peer encrypted delivery and ACK correlation
         run: python3 tests/two_node_smoke.py
 
       - name: Test local HTTP bridge endpoints
