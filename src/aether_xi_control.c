@@ -1393,7 +1393,8 @@ static int aether_inbox_validate_fd(int fd, const uint8_t sender[AETHER_NODE_ID_
     uint8_t digest[AETHER_HASH_SIZE];
     crypto_generichash(digest, sizeof(digest), payload, rec.payload_len, NULL, 0);
     int valid = sodium_memcmp(digest, rec.digest, sizeof(digest)) == 0 &&
-                sodium_memcmp(payload, expected_payload, expected_len) == 0;
+                (expected_len == 0 ||
+                 sodium_memcmp(payload, expected_payload, expected_len) == 0);
     sodium_memzero(payload, rec.payload_len); free(payload);
     sodium_memzero(digest, sizeof(digest));
     if (!valid) { errno = EIO; return -1; }
