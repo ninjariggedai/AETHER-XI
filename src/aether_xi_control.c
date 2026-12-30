@@ -909,7 +909,6 @@ static int aether_endpoint_load(AetherNode *n)
                     sodium_memcmp(rec.node_id, n->identity.public_key, AETHER_NODE_ID_SIZE) != 0 &&
                     memchr(rec.address, '\0', sizeof(rec.address)) != NULL &&
                     aether_endpoint_address_valid(rec.address);
-            if (!legacy_format && rec.dial_failures > UINT8_MAX) valid = false;
         }
         uint8_t digest[AETHER_HASH_SIZE];
         if (valid) {
@@ -934,15 +933,24 @@ static int aether_endpoint_load(AetherNode *n)
                     continue;
                 if (!legacy_format) {
                     uint64_t wall_now = aether_wall_ms();
+                    uint64_t persisted_deadline = 0;
+                    uint8_t persisted_failures = rec.dial_failures;
                     if (rec.next_dial_wall_ms >= wall_now &&
                         rec.next_dial_wall_ms - wall_now <= 300000ULL) {
-                        contact->dial_failures = rec.dial_failures;
-                        contact->next_dial_wall_ms = rec.next_dial_wall_ms;
+                        persisted_deadline = rec.next_dial_wall_ms;
                         contact->next_dial_ms = aether_now_ms() +
                             (rec.next_dial_wall_ms - wall_now);
-                    } else if (rec.next_dial_wall_ms == 0) {
-                        contact->dial_failures = rec.dial_failures;
+                    } else if (rec.next_dial_wall_ms != 0) {
+                        /* Expired or implausibly distant deadlines are cleared.
+                         * The latter also bounds behavior after wall-clock rollback. */
+                        persisted_failures = 0;
                     }
+                    contact->dial_failures = persisted_failures;
+                    contact->next_dial_wall_ms = persisted_deadline;
+                    if (aether_endpoint_store(n, contact->node_id, contact->address,
+                                              persisted_failures, persisted_deadline) != 0)
+                        fprintf(stderr, "[dht] cooldown recovery persistence failed: %s\\n",
+                                strerror(errno));
                 }
                 break;
             }
