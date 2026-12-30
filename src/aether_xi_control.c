@@ -2414,8 +2414,9 @@ static void aether_command(AetherNode *n, char *line)
         printf("rx=%" PRIu64 " tx=%" PRIu64 " fwd=%" PRIu64 " drop=%" PRIu64 "\n",
                n->frames_rx, n->frames_tx, n->frames_forwarded, n->frames_dropped);
         printf("bytes-rx=%" PRIu64 " bytes-tx=%" PRIu64 "\n", n->bytes_rx, n->bytes_tx);
-        printf("delivery-pending=%zu acked=%" PRIu64 " expired=%" PRIu64
-               " unmatched-acks=%" PRIu64 "\n", n->pending_delivery_count,
+        printf("delivery-pending=%zu pending-bytes=%zu retried=%" PRIu64
+               " acked=%" PRIu64 " expired=%" PRIu64 " unmatched-acks=%" PRIu64 "\\n",
+               n->pending_delivery_count, n->pending_delivery_bytes, n->deliveries_retried,
                n->deliveries_acked, n->deliveries_expired, n->deliveries_unmatched_acks);
     } else if (strcmp(cmd, "quit") == 0 || strcmp(cmd, "exit") == 0) {
         atomic_store(&n->running, false);
