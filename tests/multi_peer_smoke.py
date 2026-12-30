@@ -284,6 +284,59 @@ def retry_after_lost_ack(binary: str) -> None:
                 proxy.close()
 
 
+def retry_after_sender_restart(binary: str) -> None:
+    with tempfile.TemporaryDirectory(prefix="aether-restart-") as workdir:
+        receiver_port, sender_port = free_port(), free_port()
+        while sender_port == receiver_port:
+            sender_port = free_port()
+        receiver = Node(binary, receiver_port, workdir)
+        proxy = None
+        sender = None
+        restarted = None
+        try:
+            if not receiver.wait_for("AETHER", 5):
+                raise SystemExit("Restart-test receiver failed to start:\n" + receiver.snapshot())
+            proxy = DropFirstAckProxy(receiver_port)
+            sender = Node(binary, sender_port, workdir, ("127.0.0.1", proxy.port))
+            if not sender.wait_for("[secure]", 12) or not receiver.wait_for("[secure]", 12):
+                raise SystemExit("Restart-test nodes did not authenticate.")
+            marker_text = "AETHER_XI_DURABLE_RESTART_RECOVERY"
+            sender.command("send all " + marker_text)
+            if not sender.wait_for("[send] id=", 5):
+                raise SystemExit("Initial sender did not create a delivery ID.")
+            if not receiver.wait_for(marker_text, 8):
+                raise SystemExit("Receiver did not receive initial DATA.")
+            if not proxy.dropped.wait(5):
+                raise SystemExit("Proxy did not drop the first ACK.")
+            sender.process.kill()
+            sender.process.wait(timeout=3)
+            sender = None
+            restarted = Node(binary, sender_port, workdir, ("127.0.0.1", receiver_port))
+            if not restarted.wait_for("[delivery] recovered 1 pending", 8):
+                raise SystemExit("Restarted sender did not recover its journal:\n"
+                                 + restarted.snapshot())
+            if not restarted.wait_for("[ack]", 12):
+                raise SystemExit("Recovered delivery did not receive an ACK:\n"
+                                 + restarted.snapshot())
+            ack_lines = [line for line in restarted.snapshot().splitlines() if "[ack]" in line]
+            if not any("status=matched" in line for line in ack_lines):
+                raise SystemExit("Recovered delivery ACK did not match:\n" + restarted.snapshot())
+            delivered = sum(marker_text in line for line in receiver.snapshot().splitlines())
+            if delivered != 1:
+                raise SystemExit(f"Restart retransmission delivered {delivered} application copies.")
+            print("PASS: pending DATA survived sender termination, recovered after restart, "
+                  "and was ACKed without duplicate application delivery.")
+        finally:
+            if sender is not None:
+                sender.close()
+            if restarted is not None:
+                restarted.close()
+            receiver.close()
+            if proxy is not None:
+                proxy.close()
+
+
 if __name__ == "__main__":
     main()
     retry_after_lost_ack(str(Path("aether_xi").resolve()))
+    retry_after_sender_restart(str(Path("aether_xi").resolve()))
