@@ -246,32 +246,110 @@ static void aether_history_fold(AetherIdentity *id, const uint8_t *event, size_t
     }
 }
 
+static int aether_open_private_dir(const char *path);
+
+static int aether_identity_parent(const char *path, char *parent, size_t parent_len,
+                                  char *base, size_t base_len)
+{
+    if (!path || !path[0]) { errno = EINVAL; return -1; }
+    size_t len = strnlen(path, PATH_MAX);
+    if (len == 0 || len >= PATH_MAX) { errno = ENAMETOOLONG; return -1; }
+    const char *slash = strrchr(path, '/');
+    const char *name = slash ? slash + 1 : path;
+    if (!name[0] || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
+        errno = EINVAL; return -1;
+    }
+    if (strlen(name) >= base_len) { errno = ENAMETOOLONG; return -1; }
+    memcpy(base, name, strlen(name) + 1);
+    if (!slash) {
+        if (snprintf(parent, parent_len, ".") >= (int)parent_len) {
+            errno = ENAMETOOLONG; return -1;
+        }
+    } else {
+        size_t plen = slash == path ? 1u : (size_t)(slash - path);
+        if (plen >= parent_len) { errno = ENAMETOOLONG; return -1; }
+        memcpy(parent, path, plen);
+        parent[plen] = '\\0';
+    }
+    return 0;
+}
+
 static int aether_identity_save(const AetherIdentity *id, const char *path)
 {
-    if (mkdir(AETHER_IDENTITY_DIR, 0700) < 0 && errno != EEXIST)
+    char parent[PATH_MAX], base[NAME_MAX + 1], temp[NAME_MAX + 32];
+    if (aether_identity_parent(path, parent, sizeof(parent), base, sizeof(base)) != 0)
         return -1;
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    if (fd < 0)
+    if (strcmp(parent, ".") == 0 &&
+        mkdir(AETHER_IDENTITY_DIR, 0700) < 0 && errno != EEXIST)
         return -1;
-    ssize_t w = write(fd, id, sizeof(*id));
-    close(fd);
-    return w == (ssize_t)sizeof(*id) ? 0 : -1;
+    int dfd = aether_open_private_dir(parent);
+    if (dfd < 0) return -1;
+    uint8_t nonce[8];
+    char hex[17];
+    randombytes_buf(nonce, sizeof(nonce));
+    sodium_bin2hex(hex, sizeof(hex), nonce, sizeof(nonce));
+    int used = snprintf(temp, sizeof(temp), ".%s.tmp-%s", base, hex);
+    if (used <= 0 || (size_t)used >= sizeof(temp)) {
+        close(dfd); errno = ENAMETOOLONG; return -1;
+    }
+    int fd = openat(dfd, temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) { int saved = errno; close(dfd); errno = saved; return -1; }
+    int rc = aether_write_all_fd(fd, (const uint8_t *)id, sizeof(*id));
+    if (rc == 0 && fsync(fd) != 0) rc = -1;
+    int saved = errno;
+    if (close(fd) != 0 && rc == 0) { rc = -1; saved = errno; }
+    if (rc == 0 && renameat(dfd, temp, dfd, base) != 0) {
+        rc = -1; saved = errno;
+    }
+    if (rc == 0 && fsync(dfd) != 0) { rc = -1; saved = errno; }
+    if (rc != 0) (void)unlinkat(dfd, temp, 0);
+    if (close(dfd) != 0 && rc == 0) { rc = -1; saved = errno; }
+    if (rc != 0) { errno = saved ? saved : EIO; return -1; }
+    return 0;
 }
 
 static int aether_identity_load(AetherIdentity *id, const char *path)
 {
-    int fd = open(path, O_RDONLY | O_NOFOLLOW);
-    if (fd < 0)
+    char parent[PATH_MAX], base[NAME_MAX + 1], unused[2];
+    if (aether_identity_parent(path, parent, sizeof(parent), base, sizeof(base)) != 0)
         return -1;
-    ssize_t r = read(fd, id, sizeof(*id));
-    close(fd);
-    return r == (ssize_t)sizeof(*id) ? 0 : -1;
+    (void)unused;
+    int dfd = aether_open_private_dir(parent);
+    if (dfd < 0) return -1;
+    int fd = openat(dfd, base, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    int saved = errno;
+    close(dfd);
+    if (fd < 0) { errno = saved; return -1; }
+    struct stat st;
+    AetherIdentity candidate;
+    bool valid = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+                 st.st_uid == geteuid() && (st.st_mode & 0077) == 0 &&
+                 st.st_size == (off_t)sizeof(candidate);
+    size_t got = 0;
+    while (valid && got < sizeof(candidate)) {
+        ssize_t n = read(fd, (uint8_t *)&candidate + got, sizeof(candidate) - got);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { valid = false; break; }
+        got += (size_t)n;
+    }
+    if (close(fd) != 0) valid = false;
+    uint8_t derived[AETHER_NODE_ID_SIZE];
+    if (valid && (crypto_sign_ed25519_sk_to_pk(derived, candidate.secret_key) != 0 ||
+                  sodium_memcmp(derived, candidate.public_key, sizeof(derived)) != 0))
+        valid = false;
+    sodium_memzero(derived, sizeof(derived));
+    if (!valid) { sodium_memzero(&candidate, sizeof(candidate)); errno = EPERM; return -1; }
+    memcpy(id, &candidate, sizeof(*id));
+    sodium_memzero(&candidate, sizeof(candidate));
+    return 0;
 }
 
 static int aether_identity_init(AetherIdentity *id, const char *path)
 {
     if (aether_identity_load(id, path) == 0)
         return 0;
+    if (errno != ENOENT)
+        return -1; /* Never replace a corrupt, unsafe, or inaccessible identity. */
     memset(id, 0, sizeof(*id));
     crypto_sign_keypair(id->public_key, id->secret_key);
     crypto_generichash(id->history_root, 32, id->public_key, AETHER_NODE_ID_SIZE, NULL, 0);
