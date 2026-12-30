@@ -2321,7 +2321,10 @@ static void aether_maintenance(AetherNode *n)
                 AetherPeer *peer = &n->peers[j];
                 if (peer->state == PEER_ESTABLISHED && peer->identified &&
                     sodium_memcmp(peer->node_id, pending->peer_id, AETHER_NODE_ID_SIZE) == 0) {
-                    (void)aether_peer_send_frame(n, peer, &pending->frame, pending->payload);
+                    if (aether_peer_send_frame(n, peer, &pending->frame, pending->payload) == 0) {
+                        pending->retries++;
+                        n->deliveries_retried++;
+                    }
                     break;
                 }
             }
