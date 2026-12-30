@@ -90,7 +90,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path=='/api/routes': data=route_list()
         elif self.path=='/api/log':
             with lock: data=output[-100:]
-        else: self.headers(404); self.wfile.write(b'{"error":"not found"}'); return
+        else: self._send_headers(404); self.wfile.write(b'{"error":"not found"}'); return
         self.headers(); self.wfile.write(json.dumps(data).encode())
     def do_POST(self):
         if self.path!='/api/command': self._send_headers(404); self.wfile.write(b'{"error":"not found"}'); return
