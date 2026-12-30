@@ -88,6 +88,17 @@ int main(void)
     if (!trusted_contact || trusted_contact->dial_failures != 1 ||
         trusted_contact->next_dial_wall_ms != cooldown ||
         trusted_contact->next_dial_ms <= aether_now_ms()) return 24;
+    /* A second restart must not erase the restored cooldown from disk. */
+    memset(node.dht_buckets, 0, sizeof(node.dht_buckets));
+    if (aether_endpoint_load(&node) != 0) return 35;
+    trusted_contact = NULL;
+    for (size_t i = 0; i < node.dht_buckets[trusted_bucket].count; i++)
+        if (sodium_memcmp(node.dht_buckets[trusted_bucket].contacts[i].node_id,
+                          trusted, sizeof(trusted)) == 0)
+            trusted_contact = &node.dht_buckets[trusted_bucket].contacts[i];
+    if (!trusted_contact || trusted_contact->dial_failures != 1 ||
+        trusted_contact->next_dial_wall_ms != cooldown ||
+        trusted_contact->next_dial_ms <= aether_now_ms()) return 36;
     aether_dht_note_authenticated(&node, trusted);
     if (trusted_contact->dial_failures != 0 || trusted_contact->next_dial_wall_ms != 0)
         return 25;
