@@ -39,6 +39,11 @@ jobs:
           cc -O1 -g -std=c11 -Wall -Wextra -pthread tests/seen_scope_test.c -o /tmp/aether-seen-test $(pkg-config --cflags --libs libsodium) -pthread
           /tmp/aether-seen-test
 
+      - name: Test DHT outbound peer identity pinning
+        run: |
+          cc -O1 -g -std=c11 -Wall -Wextra -pthread tests/dht_identity_pin_test.c -o /tmp/aether-dht-identity-test $(pkg-config --cflags --libs libsodium) -pthread
+          /tmp/aether-dht-identity-test
+
       - name: Test write-ahead journal failure blocks delivery admission
         run: |
           cc -O1 -g -std=c11 -Wall -Wextra -pthread tests/journal_write_failure_test.c -o /tmp/aether-journal-write-test $(pkg-config --cflags --libs libsodium) -pthread
