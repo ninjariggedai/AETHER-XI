@@ -29,7 +29,7 @@ The recovered legacy HTML preview contains hard-coded demonstration peers, count
 - `docs/protocol.md` — current frame layout and delivery-identifier behavior.
 - `docs/identity.md` — visual identity and asset usage.
 - `docs/assets/aether-mark.svg` — scalable AETHER XI signature mark.
-- `tests/multi_peer_smoke.py` — multi-peer encrypted delivery, dropped-ACK retransmission, and sender-restart journal recovery tests.
+- `tests/multi_peer_smoke.py` — multi-peer encrypted delivery, dropped-ACK retransmission, sender-restart journal recovery, and corrupt-journal rejection tests.
 - `tests/protocol_decode_test.c` — native frame decoder boundary tests.
 - `tests/bridge_http_smoke.py` — real-node HTTP bridge smoke test.
 - `.github/workflows/native-ci.yml` — native build, startup, syntax, and two-node checks.
