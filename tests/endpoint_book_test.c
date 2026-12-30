@@ -1,0 +1,90 @@
+#define main aether_xi_node_main
+#include "../src/aether_xi_control.c"
+#undef main
+
+#include <assert.h>
+
+static AetherNode node;
+
+int main(void)
+{
+    if (sodium_init() < 0) return 1;
+    char dir[] = "/tmp/aether-endpoints-XXXXXX";
+    if (!mkdtemp(dir)) return 2;
+    memset(&node, 0, sizeof(node));
+    node.identity.public_key[0] = 0x11;
+    snprintf(node.endpoint_dir, sizeof(node.endpoint_dir), "%s", dir);
+
+    uint8_t trusted[AETHER_NODE_ID_SIZE] = {0};
+    trusted[0] = 0x22;
+    aether_dht_insert(&node, trusted, "192.0.2.10:4100", true);
+    char trusted_path[512];
+    if (aether_endpoint_path(&node, trusted, trusted_path, sizeof(trusted_path)) != 0 ||
+        access(trusted_path, F_OK) != 0) return 3;
+
+    uint8_t gossip[AETHER_NODE_ID_SIZE] = {0};
+    gossip[0] = 0x33;
+    aether_dht_insert(&node, gossip, "198.51.100.4:4200", false);
+    char gossip_path[512];
+    if (aether_endpoint_path(&node, gossip, gossip_path, sizeof(gossip_path)) != 0 ||
+        access(gossip_path, F_OK) == 0) return 4;
+
+    /* Simulate restart: the in-memory table is empty, only the durable book
+     * remains. A valid signed-handshake endpoint must be restored as trusted. */
+    memset(node.dht_buckets, 0, sizeof(node.dht_buckets));
+    if (aether_endpoint_load(&node) != 0) return 5;
+    size_t bucket = aether_dht_bucket_index(node.identity.public_key, trusted);
+    bool restored = false;
+    for (size_t i = 0; i < node.dht_buckets[bucket].count; i++) {
+        AetherDHTContact *c = &node.dht_buckets[bucket].contacts[i];
+        if (sodium_memcmp(c->node_id, trusted, sizeof(trusted)) == 0)
+            restored = c->authenticated_endpoint &&
+                       strcmp(c->address, "192.0.2.10:4100") == 0;
+    }
+    if (!restored) return 6;
+
+    /* A gossip update must not replace the restored authenticated endpoint. */
+    aether_dht_insert(&node, trusted, "203.0.113.9:9999", false);
+    restored = false;
+    for (size_t i = 0; i < node.dht_buckets[bucket].count; i++) {
+        AetherDHTContact *c = &node.dht_buckets[bucket].contacts[i];
+        if (sodium_memcmp(c->node_id, trusted, sizeof(trusted)) == 0)
+            restored = c->authenticated_endpoint &&
+                       strcmp(c->address, "192.0.2.10:4100") == 0;
+    }
+    if (!restored) return 7;
+
+    /* A truncated record and a symlink are both ignored during recovery. */
+    uint8_t corrupt[AETHER_NODE_ID_SIZE] = {0};
+    corrupt[0] = 0x44;
+    char corrupt_path[512];
+    if (aether_endpoint_path(&node, corrupt, corrupt_path, sizeof(corrupt_path)) != 0)
+        return 8;
+    int fd = open(corrupt_path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0 || write(fd, "bad", 3) != 3) return 9;
+    close(fd);
+
+    uint8_t linked[AETHER_NODE_ID_SIZE] = {0};
+    linked[0] = 0x55;
+    char linked_path[512];
+    if (aether_endpoint_path(&node, linked, linked_path, sizeof(linked_path)) != 0 ||
+        symlink(trusted_path, linked_path) != 0) return 10;
+
+    memset(node.dht_buckets, 0, sizeof(node.dht_buckets));
+    if (aether_endpoint_load(&node) != 0) return 11;
+    bucket = aether_dht_bucket_index(node.identity.public_key, corrupt);
+    for (size_t i = 0; i < node.dht_buckets[bucket].count; i++)
+        if (sodium_memcmp(node.dht_buckets[bucket].contacts[i].node_id,
+                          corrupt, sizeof(corrupt)) == 0) return 12;
+    bucket = aether_dht_bucket_index(node.identity.public_key, linked);
+    for (size_t i = 0; i < node.dht_buckets[bucket].count; i++)
+        if (sodium_memcmp(node.dht_buckets[bucket].contacts[i].node_id,
+                          linked, sizeof(linked)) == 0) return 13;
+
+    unlink(trusted_path);
+    unlink(corrupt_path);
+    unlink(linked_path);
+    rmdir(dir);
+    puts("PASS: authenticated endpoint book persists, restores, and rejects corrupt or symlink records.");
+    return 0;
+}
