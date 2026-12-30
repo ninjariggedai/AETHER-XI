@@ -69,7 +69,7 @@ jobs:
               )
               output = ""
               try:
-                  proc.stdin.write("help\\n")
+                  proc.stdin.write("help\n")
                   proc.stdin.flush()
                   deadline = time.monotonic() + 8
                   while time.monotonic() < deadline and "peers routes dht" not in output:
@@ -80,8 +80,8 @@ jobs:
                               break
                           output += chunk
                   if "AETHER" not in output or "peers routes dht" not in output:
-                      raise SystemExit("Native node did not reach its command loop:\\n" + output)
-                  proc.stdin.write("quit\\n")
+                      raise SystemExit("Native node did not reach its command loop:\n" + output)
+                  proc.stdin.write("quit\n")
                   proc.stdin.flush()
                   proc.wait(timeout=3)
                   if proc.returncode != 0:
