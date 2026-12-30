@@ -483,11 +483,7 @@ typedef struct {
     uint8_t digest[AETHER_HASH_SIZE];
 } AetherEndpointRecord;
 
-static int aether_write_all_fd(int fd, const uint8_t *data, size_t len);
-static int aether_endpoint_store(AetherNode *n,
-                                 const uint8_t node_id[AETHER_NODE_ID_SIZE],
-                                 const char *address);
-static int aether_endpoint_load(AetherNode *n);
+
 
 /* -------------------------------------------------------------------------- */
 /* Node                                                                       */
@@ -550,6 +546,15 @@ typedef struct {
     uint64_t bytes_tx;
     uint64_t last_route_gossip_ms;
 } AetherNode;
+
+static int aether_write_all_fd(int fd, const uint8_t *data, size_t len);
+static void aether_dht_insert(AetherNode *n,
+                              const uint8_t node_id[AETHER_NODE_ID_SIZE],
+                              const char *address, bool authenticated_endpoint);
+static int aether_endpoint_store(AetherNode *n,
+                                 const uint8_t node_id[AETHER_NODE_ID_SIZE],
+                                 const char *address);
+static int aether_endpoint_load(AetherNode *n);
 
 /* Forward declaration: defined later (near aether_connect_peer), but the
  * DHT bootstrap round (defined earlier in the file, alongside other
