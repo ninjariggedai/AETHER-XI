@@ -1413,8 +1413,21 @@ static bool aether_journal_test_should_fail(int stage)
 
 static int aether_journal_store(AetherNode *n, const AetherPendingDelivery *p)
 {
-    char path[512], temp[560];
-    if (aether_journal_path(n, &p->id, p->peer_id, path, sizeof(path)) != 0) return -1;
+    char mid[33], pid[17], name[64], temp[96], nonce_hex[17];
+    sodium_bin2hex(mid, sizeof(mid), p->id.bytes, sizeof(p->id.bytes));
+    sodium_bin2hex(pid, sizeof(pid), p->peer_id, 8);
+    int name_len = snprintf(name, sizeof(name), "%s-%s.pending", mid, pid);
+    if (name_len <= 0 || (size_t)name_len >= sizeof(name)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+
+    /* Pin the private journal directory once, then perform every operation
+     * relative to that descriptor. This prevents path replacement between
+     * temp creation, rename, and directory sync. */
+    int dfd = aether_open_private_dir(n->delivery_dir);
+    if (dfd < 0) return -1;
+
     AetherJournalRecord rec;
     memset(&rec, 0, sizeof(rec));
     rec.magic = AETHER_JOURNAL_MAGIC;
@@ -1431,20 +1444,23 @@ static int aether_journal_store(AetherNode *n, const AetherPendingDelivery *p)
     crypto_generichash_update(&st, (const uint8_t *)&rec, offsetof(AetherJournalRecord, digest));
     if (p->payload_len) crypto_generichash_update(&st, p->payload, p->payload_len);
     crypto_generichash_final(&st, rec.digest, sizeof(rec.digest));
+
     uint8_t nonce[8];
-    char nonce_hex[17];
     randombytes_buf(nonce, sizeof(nonce));
     sodium_bin2hex(nonce_hex, sizeof(nonce_hex), nonce, sizeof(nonce));
-    int temp_len = snprintf(temp, sizeof(temp), "%s.tmp-%s", path, nonce_hex);
+    int temp_len = snprintf(temp, sizeof(temp), "%s.tmp-%s", name, nonce_hex);
     if (temp_len <= 0 || (size_t)temp_len >= sizeof(temp)) {
+        close(dfd);
         errno = ENAMETOOLONG;
         return -1;
     }
 #ifdef AETHER_JOURNAL_TESTING
-    if (aether_journal_test_should_fail(AETHER_JOURNAL_FAIL_TEMP_OPEN)) return -1;
+    if (aether_journal_test_should_fail(AETHER_JOURNAL_FAIL_TEMP_OPEN)) {
+        int saved = errno; close(dfd); errno = saved; return -1;
+    }
 #endif
-    int fd = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
-    if (fd < 0) return -1;
+    int fd = openat(dfd, temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) { int saved = errno; close(dfd); errno = saved; return -1; }
     int ok = 1;
 #ifdef AETHER_JOURNAL_TESTING
     if (aether_journal_test_should_fail(AETHER_JOURNAL_FAIL_RECORD_WRITE)) ok = 0;
@@ -1466,40 +1482,32 @@ static int aether_journal_store(AetherNode *n, const AetherPendingDelivery *p)
         errno = EIO;
     }
 #endif
-    if (close_rc != 0 && ok) {
-        ok = 0;
-        saved = errno;
-    }
+    if (close_rc != 0 && ok) { ok = 0; saved = errno; }
     if (!ok) {
-        unlink(temp);
+        (void)unlinkat(dfd, temp, 0);
+        (void)close(dfd);
         errno = saved ? saved : EIO;
         return -1;
     }
 #ifdef AETHER_JOURNAL_TESTING
     if (aether_journal_test_should_fail(AETHER_JOURNAL_FAIL_RENAME)) {
         saved = errno;
-        unlink(temp);
+        (void)unlinkat(dfd, temp, 0);
+        (void)close(dfd);
         errno = saved;
         return -1;
     }
 #endif
-    if (rename(temp, path) != 0) {
+    if (renameat(dfd, temp, dfd, name) != 0) {
         saved = errno;
-        unlink(temp);
+        (void)unlinkat(dfd, temp, 0);
+        (void)close(dfd);
         errno = saved;
         return -1;
     }
 
-    /* rename() only makes the new name visible. The containing directory
-     * must also be synced before this function can claim durable commit.
-     * A failure here is post-rename: the new record may be visible now, but
-     * its survival across power loss is uncertain, so report failure. */
-#ifdef AETHER_JOURNAL_TESTING
-    if (aether_journal_test_should_fail(AETHER_JOURNAL_FAIL_DIR_OPEN)) return -1;
-#endif
-    int dfd = open(n->delivery_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dfd < 0)
-        return -1;
+    /* A successful rename is not a durable commit until this same directory
+     * descriptor has been synced. Post-rename failures remain ambiguous. */
 #ifdef AETHER_JOURNAL_TESTING
     int sync_rc = aether_journal_test_should_fail(AETHER_JOURNAL_FAIL_DIR_SYNC) ? -1 : fsync(dfd);
 #else
@@ -1513,14 +1521,8 @@ static int aether_journal_store(AetherNode *n, const AetherPendingDelivery *p)
         errno = EIO;
     }
 #endif
-    if (dir_close_rc != 0 && sync_rc == 0) {
-        sync_rc = -1;
-        saved = errno;
-    }
-    if (sync_rc != 0) {
-        errno = saved ? saved : EIO;
-        return -1;
-    }
+    if (dir_close_rc != 0 && sync_rc == 0) { sync_rc = -1; saved = errno; }
+    if (sync_rc != 0) { errno = saved ? saved : EIO; return -1; }
     return 0;
 }
 
