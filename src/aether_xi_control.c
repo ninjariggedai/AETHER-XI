@@ -845,10 +845,14 @@ static int aether_endpoint_store(AetherNode *n,
     }
     int dfd = aether_open_private_dir(n->endpoint_dir);
     if (dfd < 0) return -1;
-    char hex[AETHER_NODE_ID_SIZE * 2 + 1], name[AETHER_NODE_ID_SIZE * 2 + 10];
+    char full_path[512], name[AETHER_NODE_ID_SIZE * 2 + 10];
     char temp[AETHER_NODE_ID_SIZE * 2 + 32], suffix[17];
-    sodium_bin2hex(hex, sizeof(hex), node_id, AETHER_NODE_ID_SIZE);
-    int used = snprintf(name, sizeof(name), "%s.endpoint", hex);
+    if (aether_endpoint_path(n, node_id, full_path, sizeof(full_path)) != 0) {
+        close(dfd); errno = ENAMETOOLONG; return -1;
+    }
+    const char *base = strrchr(full_path, '/');
+    base = base ? base + 1 : full_path;
+    int used = snprintf(name, sizeof(name), "%s", base);
     if (used <= 0 || (size_t)used >= sizeof(name)) {
         close(dfd); errno = ENAMETOOLONG; return -1;
     }
