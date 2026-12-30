@@ -1273,6 +1273,85 @@ static int aether_peer_derive_session(AetherPeer *p, bool initiator)
 /* Send path                                                                  */
 /* -------------------------------------------------------------------------- */
 
+static int aether_pending_prepare(AetherNode *n, AetherPeer *peer,
+                                  const AetherFrame *frame, const uint8_t *payload,
+                                  uint32_t payload_len, const AetherFrame *wire)
+{
+    if (wire->type != AETHER_DATA || !(wire->flags & AETHER_FLAG_ACK_REQUEST) ||
+        !peer->identified ||
+        sodium_memcmp(wire->source, n->identity.public_key, AETHER_NODE_ID_SIZE) != 0)
+        return 0;
+
+    AetherMessageID id;
+    memcpy(id.bytes, wire->causal_root + 16, sizeof(id.bytes));
+    size_t slot = AETHER_MAX_PENDING_DELIVERIES;
+    for (size_t i = 0; i < AETHER_MAX_PENDING_DELIVERIES; i++) {
+        AetherPendingDelivery *candidate = &n->pending_deliveries[i];
+        if (candidate->used && aether_message_id_equal(&candidate->id, &id) &&
+            sodium_memcmp(candidate->peer_id, peer->node_id, AETHER_NODE_ID_SIZE) == 0) {
+            slot = i;
+            break;
+        }
+        if (!candidate->used && slot == AETHER_MAX_PENDING_DELIVERIES) slot = i;
+    }
+    if (slot == AETHER_MAX_PENDING_DELIVERIES) {
+        fprintf(stderr, "[delivery] pending table full; refusing unjournaled DATA\\n");
+        errno = ENOSPC;
+        return -1;
+    }
+
+    AetherPendingDelivery *pending = &n->pending_deliveries[slot];
+    if (pending->used) {
+        pending->retries++;
+        uint64_t delay = AETHER_DELIVERY_RETRY_BASE_MS;
+        unsigned shift = pending->retries > 4 ? 4 : pending->retries;
+        delay <<= shift;
+        if (delay > 16000ULL) delay = 16000ULL;
+        pending->next_retry_ms = aether_now_ms() + delay;
+        n->deliveries_retried++;
+        char retry_id[33];
+        aether_hex(pending->id.bytes, sizeof(pending->id.bytes), retry_id, sizeof(retry_id));
+        fprintf(stderr, "[retry] id=%s peer=%02x%02x%02x%02x attempt=%u\\n",
+                retry_id, peer->node_id[0], peer->node_id[1], peer->node_id[2],
+                peer->node_id[3], pending->retries);
+        return 0;
+    }
+
+    if (payload_len > AETHER_DELIVERY_MAX_PAYLOAD ||
+        n->pending_delivery_bytes + payload_len > AETHER_DELIVERY_MAX_BYTES) {
+        fprintf(stderr, "[delivery] retry queue capacity exceeded; refusing unjournaled DATA\\n");
+        errno = ENOSPC;
+        return -1;
+    }
+    uint8_t *copy = malloc(payload_len ? payload_len : 1);
+    if (!copy) return -1;
+    if (payload_len) memcpy(copy, payload, payload_len);
+    memset(pending, 0, sizeof(*pending));
+    pending->payload = copy;
+    pending->payload_len = payload_len;
+    pending->frame = *frame;
+    pending->created_ms = aether_now_ms();
+    pending->next_retry_ms = pending->created_ms + AETHER_DELIVERY_RETRY_BASE_MS;
+    pending->id = id;
+    memcpy(pending->peer_id, peer->node_id, AETHER_NODE_ID_SIZE);
+    pending->used = true;
+
+    /* Write-ahead rule: no ACK-requested local DATA is sent until its durable
+     * recovery record and containing directory entry have both been synced. */
+    if (aether_journal_store(n, pending) != 0) {
+        int saved = errno;
+        sodium_memzero(copy, payload_len);
+        free(copy);
+        memset(pending, 0, sizeof(*pending));
+        errno = saved;
+        fprintf(stderr, "[delivery] journal write failed; refusing DATA transmission\\n");
+        return -1;
+    }
+    n->pending_delivery_count++;
+    n->pending_delivery_bytes += payload_len;
+    return 0;
+}
+
 static int aether_peer_send_frame(AetherNode *n, AetherPeer *p,
                                   const AetherFrame *f, const uint8_t *payload)
 {
@@ -1349,6 +1428,11 @@ static int aether_peer_send_frame(AetherNode *n, AetherPeer *p,
         body_len = clen;
     }
 
+    if (aether_pending_prepare(n, p, f, payload, plain_len, &wire) != 0) {
+        if (encrypted) { sodium_memzero(encrypted, body_len); free(encrypted); }
+        return -1;
+    }
+
     int res = aether_send_all(p->fd, header, sizeof(header));
     if (res == 0 && body_len)
         res = aether_send_all(p->fd, body, body_len);
@@ -1362,68 +1446,6 @@ static int aether_peer_send_frame(AetherNode *n, AetherPeer *p,
         n->frames_tx++;
         n->bytes_tx += sizeof(header) + body_len;
         aether_history_fold(&n->identity, header, sizeof(header));
-        /* Track only locally-originated DATA. Forwarders must not claim
-         * ownership of an end-to-end delivery identifier. */
-        if (wire.type == AETHER_DATA && (wire.flags & AETHER_FLAG_ACK_REQUEST) &&
-            p->identified && sodium_memcmp(wire.source, n->identity.public_key,
-                                           AETHER_NODE_ID_SIZE) == 0) {
-            AetherMessageID id;
-            memcpy(id.bytes, wire.causal_root + 16, sizeof(id.bytes));
-            size_t slot = AETHER_MAX_PENDING_DELIVERIES;
-            for (size_t i = 0; i < AETHER_MAX_PENDING_DELIVERIES; i++) {
-                if (n->pending_deliveries[i].used &&
-                    aether_message_id_equal(&n->pending_deliveries[i].id, &id) &&
-                    sodium_memcmp(n->pending_deliveries[i].peer_id, p->node_id,
-                                  AETHER_NODE_ID_SIZE) == 0) {
-                    slot = i;
-                    break;
-                }
-                if (!n->pending_deliveries[i].used && slot == AETHER_MAX_PENDING_DELIVERIES)
-                    slot = i;
-            }
-            if (slot < AETHER_MAX_PENDING_DELIVERIES) {
-                AetherPendingDelivery *pending = &n->pending_deliveries[slot];
-                if (!pending->used) {
-                    if (plain_len <= AETHER_DELIVERY_MAX_PAYLOAD &&
-                        n->pending_delivery_bytes + plain_len <= AETHER_DELIVERY_MAX_BYTES) {
-                        pending->payload = malloc(plain_len ? plain_len : 1);
-                        if (pending->payload) {
-                            if (plain_len) memcpy(pending->payload, payload, plain_len);
-                            pending->payload_len = plain_len;
-                            pending->frame = *f;
-                            pending->created_ms = aether_now_ms();
-                            pending->next_retry_ms = pending->created_ms + AETHER_DELIVERY_RETRY_BASE_MS;
-                            pending->retries = 0;
-                            pending->id = id;
-                            memcpy(pending->peer_id, p->node_id, AETHER_NODE_ID_SIZE);
-                            pending->used = true;
-                            n->pending_delivery_count++;
-                            n->pending_delivery_bytes += plain_len;
-                            if (aether_journal_store(n, pending) != 0)
-                                fprintf(stderr, "[delivery] journal write failed; restart recovery unavailable for this message\\n");
-                        } else {
-                            fprintf(stderr, "[delivery] retry queue allocation failed; no retries for this message\n");
-                        }
-                    } else {
-                        fprintf(stderr, "[delivery] retry queue capacity exceeded; no retries for this message\n");
-                    }
-                } else {
-                    pending->retries++;
-                    uint64_t delay = AETHER_DELIVERY_RETRY_BASE_MS << pending->retries;
-                    if (delay > 16000ULL) delay = 16000ULL;
-                    pending->next_retry_ms = aether_now_ms() + delay;
-                    n->deliveries_retried++;
-                    char retry_id[33];
-                    aether_hex(pending->id.bytes, sizeof(pending->id.bytes),
-                               retry_id, sizeof(retry_id));
-                    fprintf(stderr, "[retry] id=%s peer=%02x%02x%02x%02x attempt=%u\n",
-                            retry_id, p->node_id[0], p->node_id[1], p->node_id[2],
-                            p->node_id[3], pending->retries);
-                }
-            } else {
-                fprintf(stderr, "[delivery] pending table full; ACK correlation unavailable\n");
-            }
-        }
     } else {
         p->send_failed = true;
         if (p->fd >= 0)
