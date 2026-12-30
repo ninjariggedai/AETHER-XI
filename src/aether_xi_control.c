@@ -599,10 +599,12 @@ static int aether_open_private_dir(const char *path)
         fd = next;
     }
     struct stat st;
-    if (fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode) ||
-        st.st_uid != geteuid() || (st.st_mode & 0077) != 0) {
-        int saved = errno ? errno : EPERM;
+    if (fstat(fd, &st) != 0) {
+        int saved = errno;
         close(fd); errno = saved; return -1;
+    }
+    if (!S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 0077) != 0) {
+        close(fd); errno = EPERM; return -1;
     }
     return fd;
 }
