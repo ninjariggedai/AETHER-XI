@@ -551,6 +551,18 @@ static int aether_write_all_fd(int fd, const uint8_t *data, size_t len);
 static void aether_dht_insert(AetherNode *n,
                               const uint8_t node_id[AETHER_NODE_ID_SIZE],
                               const char *address, bool authenticated_endpoint);
+static int aether_endpoint_dir_validate(const char *path)
+{
+    struct stat st;
+    if (!path || !path[0]) { errno = EINVAL; return -1; }
+    if (lstat(path, &st) != 0) return -1;
+    if (!S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 0077) != 0) {
+        errno = EPERM;
+        return -1;
+    }
+    return 0;
+}
+
 static int aether_endpoint_store(AetherNode *n,
                                  const uint8_t node_id[AETHER_NODE_ID_SIZE],
                                  const char *address);
@@ -774,7 +786,8 @@ static int aether_endpoint_store(AetherNode *n,
                                  const uint8_t node_id[AETHER_NODE_ID_SIZE],
                                  const char *address)
 {
-    if (!n->endpoint_dir[0] || !aether_endpoint_address_valid(address)) {
+    if (!n->endpoint_dir[0] || !aether_endpoint_address_valid(address) ||
+        aether_endpoint_dir_validate(n->endpoint_dir) != 0) {
         errno = EINVAL;
         return -1;
     }
@@ -812,10 +825,16 @@ static int aether_endpoint_store(AetherNode *n,
 
 static int aether_endpoint_load(AetherNode *n)
 {
+    if (aether_endpoint_dir_validate(n->endpoint_dir) != 0) return -1;
     DIR *dir = opendir(n->endpoint_dir);
     if (!dir) return errno == ENOENT ? 0 : -1;
     struct dirent *ent;
+    size_t scanned = 0;
+    size_t loaded = 0;
     while ((ent = readdir(dir)) != NULL) {
+        if (++scanned > AETHER_DHT_BUCKETS * AETHER_DHT_K * 4u) {
+            closedir(dir); errno = E2BIG; return -1;
+        }
         size_t name_len = strlen(ent->d_name);
         if (name_len != AETHER_NODE_ID_SIZE * 2 + sizeof(".endpoint") - 1 ||
             strcmp(ent->d_name + AETHER_NODE_ID_SIZE * 2, ".endpoint") != 0)
@@ -833,6 +852,7 @@ static int aether_endpoint_load(AetherNode *n)
         struct stat st;
         ssize_t got = read(fd, &rec, sizeof(rec));
         int valid = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+                    st.st_uid == geteuid() && (st.st_mode & 0077) == 0 &&
                     st.st_size == (off_t)sizeof(rec) && got == (ssize_t)sizeof(rec) &&
                     rec.magic == AETHER_ENDPOINT_MAGIC &&
                     rec.version == AETHER_ENDPOINT_VERSION &&
@@ -847,8 +867,12 @@ static int aether_endpoint_load(AetherNode *n)
             valid = sodium_memcmp(digest, rec.digest, sizeof(digest)) == 0;
         }
         close(fd);
-        if (valid)
+        if (valid) {
+            if (++loaded > AETHER_DHT_BUCKETS * AETHER_DHT_K) {
+                closedir(dir); errno = E2BIG; return -1;
+            }
             aether_dht_insert(n, rec.node_id, rec.address, true);
+        }
     }
     closedir(dir);
     return 0;
