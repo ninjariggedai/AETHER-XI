@@ -1529,13 +1529,15 @@ static int aether_journal_store(AetherNode *n, const AetherPendingDelivery *p)
 static void aether_journal_remove(AetherNode *n, const AetherMessageID *id,
                                   const uint8_t peer[AETHER_NODE_ID_SIZE])
 {
-    char path[512];
-    if (aether_journal_path(n, id, peer, path, sizeof(path)) == 0) {
-        if (unlink(path) == 0) {
-            int dfd = open(n->delivery_dir, O_RDONLY | O_DIRECTORY);
-            if (dfd >= 0) { (void)fsync(dfd); close(dfd); }
-        }
-    }
+    char mid[33], pid[17], name[64];
+    sodium_bin2hex(mid, sizeof(mid), id->bytes, sizeof(id->bytes));
+    sodium_bin2hex(pid, sizeof(pid), peer, 8);
+    int used = snprintf(name, sizeof(name), "%s-%s.pending", mid, pid);
+    if (used <= 0 || (size_t)used >= sizeof(name)) return;
+    int dfd = aether_open_private_dir(n->delivery_dir);
+    if (dfd < 0) return;
+    if (unlinkat(dfd, name, 0) == 0) (void)fsync(dfd);
+    close(dfd);
 }
 
 /* Remove only abandoned journal temp files that match our exact generated
@@ -1580,20 +1582,31 @@ static void aether_journal_cleanup_temps(DIR *dir)
 
 static int aether_journal_load(AetherNode *n)
 {
-    DIR *dir = opendir(n->delivery_dir);
-    if (!dir) return errno == ENOENT ? 0 : -1;
+    int dfd = aether_open_private_dir(n->delivery_dir);
+    if (dfd < 0) return errno == ENOENT ? 0 : -1;
+    int scanfd = dup(dfd);
+    if (scanfd < 0) { int saved = errno; close(dfd); errno = saved; return -1; }
+    DIR *dir = fdopendir(scanfd);
+    if (!dir) { int saved = errno; close(scanfd); close(dfd); errno = saved; return -1; }
     aether_journal_cleanup_temps(dir);
     rewinddir(dir);
     struct dirent *ent;
     while ((ent = readdir(dir)) != NULL) {
-        if (!strstr(ent->d_name, ".pending") || strstr(ent->d_name, ".pending.tmp-")) continue;
-        char path[512];
-        int pn = snprintf(path, sizeof(path), "%s/%s", n->delivery_dir, ent->d_name);
-        if (pn <= 0 || (size_t)pn >= sizeof(path)) continue;
-        /* Recovery must never follow a directory entry outside the journal
-         * namespace, even if an attacker can replace a pending file with a
-         * symlink between directory enumeration and open. */
-        int fd = open(path, O_RDONLY | O_NOFOLLOW);
+        const char *name = ent->d_name;
+        size_t name_len = strlen(name);
+        /* 32 hex message id, '-', 16 hex peer prefix, '.pending'. */
+        if (name_len != 57 || name[32] != '-' ||
+            memcmp(name + 49, ".pending", 8) != 0) continue;
+        bool valid_name = true;
+        for (size_t i = 0; i < 32; i++)
+            if (!((name[i] >= '0' && name[i] <= '9') ||
+                  (name[i] >= 'a' && name[i] <= 'f'))) valid_name = false;
+        for (size_t i = 33; i < 49; i++)
+            if (!((name[i] >= '0' && name[i] <= '9') ||
+                  (name[i] >= 'a' && name[i] <= 'f'))) valid_name = false;
+        if (!valid_name) continue;
+
+        int fd = openat(dfd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
         if (fd < 0) continue;
         AetherJournalRecord rec;
         AetherJournalRecordV1 legacy;
@@ -1604,7 +1617,8 @@ static int aether_journal_load(AetherNode *n)
         if (read(fd, &magic, sizeof(magic)) != (ssize_t)sizeof(magic) ||
             read(fd, &version, sizeof(version)) != (ssize_t)sizeof(version) ||
             lseek(fd, 0, SEEK_SET) < 0 || fstat(fd, &file_stat) != 0 ||
-            !S_ISREG(file_stat.st_mode) || magic != AETHER_JOURNAL_MAGIC) {
+            !S_ISREG(file_stat.st_mode) || file_stat.st_uid != geteuid() ||
+            (file_stat.st_mode & 0077) != 0 || magic != AETHER_JOURNAL_MAGIC) {
             close(fd); continue;
         }
         bool legacy_format = false;
@@ -1633,7 +1647,7 @@ static int aether_journal_load(AetherNode *n)
             close(fd); continue;
         }
         uint8_t *payload = malloc(rec.payload_len ? rec.payload_len : 1);
-        if (!payload) { close(fd); closedir(dir); return -1; }
+        if (!payload) { close(fd); closedir(dir); close(dfd); return -1; }
         size_t off = 0;
         while (off < rec.payload_len) {
             ssize_t nr = read(fd, payload + off, rec.payload_len - off);
@@ -1694,6 +1708,7 @@ static int aether_journal_load(AetherNode *n)
         n->pending_delivery_bytes += p->payload_len;
     }
     closedir(dir);
+    close(dfd);
     return 0;
 }
 
