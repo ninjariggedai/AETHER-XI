@@ -248,10 +248,18 @@ def retry_after_lost_ack(binary: str) -> None:
                 raise SystemExit("Proxy did not intercept the first ACK.")
             if not sender.wait_for("[ack]", 8):
                 raise SystemExit("Sender did not receive the retry ACK:\n" + sender.snapshot())
-            sender.command("stats")
-            if not sender.wait_for("retried=1", 5):
-                raise SystemExit("Sender did not report exactly one retransmission:\n"
+            if not sender.wait_for("[retry]", 8):
+                raise SystemExit("Sender did not emit a retransmission event:\n" + sender.snapshot())
+            retry_lines = [line for line in sender.snapshot().splitlines()
+                           if "[retry]" in line and f"id={message_id}" in line]
+            if len(retry_lines) != 1:
+                raise SystemExit(f"Expected one retry for {message_id}; got {len(retry_lines)}:\n"
                                  + sender.snapshot())
+            if "attempt=1" not in retry_lines[0]:
+                raise SystemExit("First retransmission had an unexpected attempt counter:\n"
+                                 + retry_lines[0])
+            if not sender.wait_for("[ack]", 8):
+                raise SystemExit("Sender did not receive the retry ACK:\n" + sender.snapshot())
             delivered = sum(marker in line for line in receiver.snapshot().splitlines())
             if delivered != 1:
                 raise SystemExit(f"Duplicate DATA reached the application {delivered} times:\n"
