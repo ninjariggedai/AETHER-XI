@@ -70,7 +70,7 @@ Connection attempts need per-identity deduplication, rate limits, backoff, and b
 
 The receiver must bind deduplication to the authenticated sender identity and message ID, not message ID alone. A duplicate DATA with ACK requested must trigger another ACK but must not repeat the application delivery.
 
-The current in-memory seen cache is bounded and does not survive restart. Before durable delivery is advertised, deduplication records must be committed atomically with the application's acceptance boundary or the system must document the duplicate window after crash. Exactly-once side effects cannot be claimed from transport ACKs alone.
+The in-memory seen cache remains for transit-only DATA. For DATA addressed locally or broadcast to this node, the receiver now commits a versioned inbox record before emitting an ACK. The record is keyed by the authenticated sender identity plus the 128-bit message ID, stores the payload, and is protected by a BLAKE2b corruption-detection digest. The record is written to a mode-0600 temporary file, fsynced, atomically renamed, and followed by a containing-directory fsync. A retransmission after receiver restart validates the existing record and is ACKed without creating a second inbox event. A malformed, truncated, or checksum-invalid existing record fails closed and is not ACKed. This makes the durable inbox record the transport's acceptance boundary; it does not make external application side effects exactly-once.
 
 ## 7. ACK validation
 
@@ -90,7 +90,7 @@ Set explicit limits for pending record count, total payload bytes, maximum paylo
 
 A local write-ahead journal is now implemented for pending direct-peer DATA. Each record contains a versioned frame, authenticated destination identity, payload, and an unkeyed BLAKE2b digest. The record is written to a unique temporary file, fsynced, atomically renamed, and followed by a containing-directory fsync attempt before the first send. Recovery rejects malformed lengths, unsupported versions, non-regular files, trailing data, and digest mismatches; journal opens reject symlinks. A matching authenticated ACK removes the record and syncs the directory. Temporary files use exclusive creation and a random suffix.
 
-This journal provides crash recovery of pending payloads, but it is not a complete durable-delivery guarantee. The digest detects accidental corruption, not a malicious writer able to replace both record and digest. Retry count, creation time, expiry, and retry deadline are not persisted; after restart the retry budget and 60-second lifetime restart. The node has no durable authenticated endpoint book or reconnect scheduler, so recovered records can resume only when the exact destination identity is already connected. Journal compaction, stale temporary-file cleanup, strict directory ownership/mode verification, and explicit disk-full recovery remain open work. A future hardened outbox must address these limits before advertising durable eventual delivery.
+This sender journal provides crash recovery of pending payloads. The new receiver inbox journal persists accepted local/broadcast DATA before ACK. Together they establish durable sender outbox and receiver acceptance records, but they are not yet a complete durable-delivery product: inbox records do not yet have a user-facing read/acknowledge/retention interface. The digest detects accidental corruption, not a malicious writer able to replace both record and digest. Retry count, creation time, expiry, and retry deadline are not persisted; after restart the retry budget and 60-second lifetime restart. The node has no durable authenticated endpoint book or reconnect scheduler, so recovered records can resume only when the exact destination identity is already connected. Journal compaction, stale temporary-file cleanup, strict directory ownership/mode verification, and explicit disk-full recovery remain open work. A future hardened outbox must address these limits before advertising durable eventual delivery.
 
 ## 9. Verification status and remaining gates
 
@@ -99,7 +99,7 @@ The current CI integration suite now exercises:
 - First-ACK loss: the sender retransmits the same logical message ID; the receiver ACKs the duplicate without delivering the application payload twice.
 - Sender process termination with an outstanding journaled delivery, restart, recovery, reauthentication to the same receiver, and ACK matching without duplicate application delivery.
 - Truncated and malformed journal records being ignored safely.
-- Journal symlink rejection, peer-scoped duplicate suppression, frame decoder rejection boundaries, randomized decoder inputs under ASan/UBSan, and partial-write stream poisoning.
+- Journal symlink rejection, write-ahead admission failure, durable receiver inbox restart/deduplication and corruption rejection, peer-scoped duplicate suppression, frame decoder rejection boundaries, randomized decoder inputs under ASan/UBSan, and partial-write stream poisoning.
 
 Still required before stronger delivery claims:
 - Reconnect to a different identity at the old endpoint must be explicitly tested and rejected.
@@ -116,7 +116,7 @@ Still required before stronger delivery claims:
 3. **Implemented:** partial-frame failure poisons and closes the affected stream.
 4. **Partially implemented:** local write-ahead journal and startup recovery. Endpoint-book and authenticated automatic reconnect remain absent.
 5. **Implemented, bounded:** monotonic retry scheduling over an already-established session for the exact authenticated destination identity. Retries reuse the logical message ID and re-encrypt on the current session; retry attempts are counted only after a complete frame write.
-6. **Implemented:** multi-process tests for lost ACK and sender restart recovery. Additional negative and resource-exhaustion tests remain.
+6. **Implemented:** multi-process tests for lost ACK and sender restart recovery; receiver inbox persistence has a focused restart/corruption test. Full receiver-process crash injection around every fsync/rename boundary remains.
 7. **Not implemented:** durable endpoint discovery, persisted retry/expiry metadata, routed receipts, and guaranteed eventual delivery.
 
 No UI should display "delivered" for a queued, transmitted, or merely ACK-pending record. Expose distinct states and their evidence.
