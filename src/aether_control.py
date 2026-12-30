@@ -36,7 +36,7 @@ def send(cmd, wait=0.25):
         with lock:
             before=len(output)
             if node.poll() is not None: return ['node process is not running']
-            node.stdin.write(cmd.strip()+'\\n'); node.stdin.flush()
+            node.stdin.write(cmd.strip()+'\n'); node.stdin.flush()
         time.sleep(wait)
         with lock: return output[before:]
 
@@ -91,7 +91,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path=='/api/log':
             with lock: data=output[-100:]
         else: self._send_headers(404); self.wfile.write(b'{"error":"not found"}'); return
-        self.headers(); self.wfile.write(json.dumps(data).encode())
+        self._send_headers(); self.wfile.write(json.dumps(data).encode())
     def do_POST(self):
         if self.path!='/api/command': self._send_headers(404); self.wfile.write(b'{"error":"not found"}'); return
         origin=self.headers.get('Origin')
