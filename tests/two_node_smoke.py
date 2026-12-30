@@ -105,7 +105,7 @@ def main() -> None:
             b.command("send all " + marker)
             if not b.wait_for("[send] id=", 5):
                 raise SystemExit("Node B did not emit a delivery message ID:\n" + b.snapshot())
-            match = re.search(r"\\[send\\] id=([0-9a-f]{32})", b.snapshot())
+            match = re.search(r"\[send\] id=([0-9a-f]{32})", b.snapshot())
             if not match:
                 raise SystemExit("Node B emitted a malformed delivery message ID:\n" + b.snapshot())
             message_id = match.group(1)
