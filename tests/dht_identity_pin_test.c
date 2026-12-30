@@ -104,6 +104,20 @@ int main(void)
     if (!preserved)
         return 10;
 
+    /* Unauthenticated discovery contacts must never trigger automatic dials,
+     * even though an outbound HELLO would later be identity-pinned. */
+    AetherDHTContact discovered;
+    memset(&discovered, 0, sizeof(discovered));
+    snprintf(discovered.address, sizeof(discovered.address), "%s", "203.0.113.8:4200");
+    if (aether_dht_contact_is_dialable(&discovered))
+        return 11;
+    discovered.authenticated_endpoint = true;
+    if (!aether_dht_contact_is_dialable(&discovered))
+        return 12;
+    discovered.address[0] = '\\0';
+    if (aether_dht_contact_is_dialable(&discovered))
+        return 13;
+
     puts("PASS: DHT outbound identity pins accept the expected key and reject substitution.");
     return 0;
 }
