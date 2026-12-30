@@ -329,6 +329,7 @@ typedef struct {
     char address[160];
     uint8_t node_id[AETHER_NODE_ID_SIZE];
     bool identified;
+    bool send_failed; /* a partial/failed frame poisons this TCP stream */
     AetherPeerState state;
     AetherSession session;
 
@@ -1110,6 +1111,12 @@ static int aether_peer_derive_session(AetherPeer *p, bool initiator)
 static int aether_peer_send_frame(AetherNode *n, AetherPeer *p,
                                   const AetherFrame *f, const uint8_t *payload)
 {
+    /* A partial frame write makes the byte stream unusable: the receiver may
+     * be waiting for the rest of that frame. Never append another frame. */
+    if (p->send_failed || p->fd < 0) {
+        errno = EPIPE;
+        return -1;
+    }
     uint8_t header[sizeof(AetherFrame)];
     AetherFrame wire = *f; /* per-peer wire mutations must not alter caller state */
     wire.sequence = ++n->sequence;
@@ -1221,6 +1228,10 @@ static int aether_peer_send_frame(AetherNode *n, AetherPeer *p,
                 fprintf(stderr, "[delivery] pending table full; ACK correlation unavailable\n");
             }
         }
+    } else {
+        p->send_failed = true;
+        if (p->fd >= 0)
+            shutdown(p->fd, SHUT_RDWR);
     }
     return res;
 }
@@ -2406,6 +2417,16 @@ int main(int argc, char **argv)
     uint64_t last_maint = aether_now_ms();
 
     while (atomic_load(&node.running) && !g_stop) {
+        /* Remove poisoned streams before building the poll set. A send may
+         * have timed out after writing only part of a frame; shutdown wakes
+         * poll, and this guard prevents any later frame from reusing it. */
+        for (size_t i = 0; i < node.peer_count; ) {
+            if (node.peers[i].send_failed) {
+                aether_node_remove_peer(&node, i);
+                continue;
+            }
+            i++;
+        }
         struct pollfd fds[AETHER_MAX_PEERS * 2 + 2];
         size_t count = 0;
         fds[count++] = (struct pollfd){ .fd = node.listen_fd, .events = POLLIN };
