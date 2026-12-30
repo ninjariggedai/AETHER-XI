@@ -92,28 +92,31 @@ A local write-ahead journal is now implemented for pending direct-peer DATA. Eac
 
 This journal provides crash recovery of pending payloads, but it is not a complete durable-delivery guarantee. The digest detects accidental corruption, not a malicious writer able to replace both record and digest. Retry count, creation time, expiry, and retry deadline are not persisted; after restart the retry budget and 60-second lifetime restart. The node has no durable authenticated endpoint book or reconnect scheduler, so recovered records can resume only when the exact destination identity is already connected. Journal compaction, stale temporary-file cleanup, strict directory ownership/mode verification, and explicit disk-full recovery remain open work. A future hardened outbox must address these limits before advertising durable eventual delivery.
 
-## 9. Required tests before enabling retries
+## 9. Verification status and remaining gates
 
-- ACK arrives before timeout: record becomes ACKED and no retry is sent.
-- ACK is lost: receiver sees the same ID again, does not redeliver, and emits a second ACK.
-- Peer disconnects mid-header and mid-body: socket is discarded; retry waits for a newly authenticated session.
-- Reconnect to a different identity at the old endpoint: delivery is not sent.
-- Correct identity reconnects at a changed endpoint: delivery resumes after authentication.
-- One broadcast recipient ACKs and another disconnects: states remain independent.
-- Wrong-peer, duplicate, late, and unknown ACKs cannot clear records.
-- Queue count and byte budgets reject admission deterministically.
-- Retry budget and absolute expiry terminate without claiming success.
-- Process restart loses memory-only records and reports that limitation; later durable-outbox tests must prove recovery across crash points.
-- Fault injection covers partial writes, packet loss, ACK loss, duplicated DATA, reconnect races, and session key rotation.
+The current CI integration suite now exercises:
+- Three-node encrypted broadcast with independent peer-scoped ACK matching.
+- First-ACK loss: the sender retransmits the same logical message ID; the receiver ACKs the duplicate without delivering the application payload twice.
+- Sender process termination with an outstanding journaled delivery, restart, recovery, reauthentication to the same receiver, and ACK matching without duplicate application delivery.
+- Truncated and malformed journal records being ignored safely.
+- Journal symlink rejection, peer-scoped duplicate suppression, frame decoder rejection boundaries, randomized decoder inputs under ASan/UBSan, and partial-write stream poisoning.
 
-## 10. Implementation order
+Still required before stronger delivery claims:
+- Reconnect to a different identity at the old endpoint must be explicitly tested and rejected.
+- Correct identity reconnecting at a changed endpoint needs an endpoint-book design and test; there is no endpoint book yet.
+- One broadcast recipient ACKing while another disconnects needs an explicit independent-state assertion.
+- Wrong-peer, duplicate, late, and unknown ACKs need isolated negative tests.
+- Queue count and byte-budget admission, retry-budget exhaustion, absolute expiry, disk-full behavior, and process-crash fault points need deterministic tests.
+- Session rotation and reconnect races need fault injection.
 
-1. Refactor pending records into an owned, bounded delivery queue with explicit admission and terminal states.
-2. Add receiver deduplication keyed by authenticated sender identity plus message ID.
-3. Make partial-frame send failure close the affected stream and add deterministic socket fault injection.
-4. Add endpoint-book and reconnect identity verification.
-5. Add monotonic retry scheduling and bounded backoff.
-6. Add state/metrics and multi-process integration tests.
-7. Design and implement a durable outbox only after memory-only retry behavior is correct.
+## 10. Implementation order and current boundaries
+
+1. **Implemented:** bounded pending-delivery records with owned payload copies and admission limits.
+2. **Implemented:** receiver deduplication keyed by authenticated sender identity plus message ID.
+3. **Implemented:** partial-frame failure poisons and closes the affected stream.
+4. **Partially implemented:** local write-ahead journal and startup recovery. Endpoint-book and authenticated automatic reconnect remain absent.
+5. **Implemented, bounded:** monotonic retry scheduling over an already-established session for the exact authenticated destination identity. Retries reuse the logical message ID and re-encrypt on the current session; retry attempts are counted only after a complete frame write.
+6. **Implemented:** multi-process tests for lost ACK and sender restart recovery. Additional negative and resource-exhaustion tests remain.
+7. **Not implemented:** durable endpoint discovery, persisted retry/expiry metadata, routed receipts, and guaranteed eventual delivery.
 
 No UI should display "delivered" for a queued, transmitted, or merely ACK-pending record. Expose distinct states and their evidence.
