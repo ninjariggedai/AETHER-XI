@@ -94,14 +94,23 @@ class Handler(BaseHTTPRequestHandler):
         self._send_headers(); self.wfile.write(json.dumps(data).encode())
     def do_POST(self):
         if self.path!='/api/command': self._send_headers(404); self.wfile.write(b'{"error":"not found"}'); return
-        origin=self.headers.get('Origin')
+        # The bridge is loopback-only. Do not derive trusted origins from the
+        # Host header: that would let DNS-rebinding hosts validate themselves.
+        # Browser writes must carry an explicit, exact loopback Origin.
         host=self.headers.get('Host','')
-        if origin and origin not in ('http://'+host, 'http://localhost:'+str(PORT), 'http://127.0.0.1:'+str(PORT)):
-            self._send_headers(403); self.wfile.write(b'{"error":"origin rejected"}'); return
+        origin=self.headers.get('Origin')
+        allowed_hosts={f'127.0.0.1:{PORT}', f'localhost:{PORT}'}
+        allowed_origins={f'http://{value}' for value in allowed_hosts}
+        if host not in allowed_hosts or origin not in allowed_origins or origin != 'http://'+host:
+            self._send_headers(403); self.wfile.write(b'{"error":"origin or host rejected"}'); return
+        if self.headers.get_content_type() != 'application/json':
+            self._send_headers(415); self.wfile.write(b'{"error":"application/json required"}'); return
         try:
             n=int(self.headers.get('Content-Length','0'))
             if n < 1 or n > 8192: raise ValueError('invalid content length')
-            body=json.loads(self.rfile.read(n))
+            raw=self.rfile.read(n)
+            if len(raw) != n: raise ValueError('incomplete request body')
+            body=json.loads(raw)
             if not isinstance(body,dict): raise ValueError('JSON object required')
             c=body.get('command','')
             if not isinstance(c,str) or len(c)>4096: raise ValueError('invalid command')
