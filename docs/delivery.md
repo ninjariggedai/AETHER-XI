@@ -99,14 +99,14 @@ The current CI integration suite now exercises:
 - First-ACK loss: the sender retransmits the same logical message ID; the receiver ACKs the duplicate without delivering the application payload twice.
 - Sender process termination with an outstanding journaled delivery, restart, recovery, reauthentication to the same receiver, and ACK matching without duplicate application delivery.
 - Truncated and malformed journal records being ignored safely.
-- Journal symlink rejection, write-ahead admission failure, durable receiver inbox restart/deduplication and corruption rejection, peer-scoped duplicate suppression, frame decoder rejection boundaries, randomized decoder inputs under ASan/UBSan, and partial-write stream poisoning.
+- Journal symlink rejection, write-ahead admission failure, journal v2 retry/expiry metadata restoration (including expired and future-dated record rejection), durable receiver inbox restart/deduplication and corruption rejection, peer-scoped duplicate suppression, frame decoder rejection boundaries, randomized decoder inputs under ASan/UBSan, and partial-write stream poisoning.
 
 Still required before stronger delivery claims:
 - Reconnect to a different identity at the old endpoint must be explicitly tested and rejected.
 - Correct identity reconnecting at a changed endpoint needs a controlled endpoint-update and recovery test; the endpoint book currently stores the authenticated advertised endpoint per identity.
 - One broadcast recipient ACKing while another disconnects needs an explicit independent-state assertion.
 - Wrong-peer, duplicate, late, and unknown ACKs need isolated negative tests.
-- Queue count and byte-budget admission, retry-budget exhaustion, absolute expiry, disk-full behavior, and process-crash fault points need deterministic tests.
+- Queue count and byte-budget admission, retry-budget exhaustion, disk-full behavior, and process-crash fault points need deterministic tests. The metadata regression validates persisted values and expiry rejection but does not yet inject crashes at each journal replacement boundary.
 - Session rotation and reconnect races need fault injection.
 
 ## 10. Implementation order and current boundaries
