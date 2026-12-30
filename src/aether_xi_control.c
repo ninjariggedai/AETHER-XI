@@ -1241,8 +1241,6 @@ static int aether_peer_send_frame(AetherNode *n, AetherPeer *p,
             }
             if (slot < AETHER_MAX_PENDING_DELIVERIES) {
                 AetherPendingDelivery *pending = &n->pending_deliveries[slot];
-                if (!pending->used)
-                    n->pending_delivery_count++;
                 if (!pending->used) {
                     if (plain_len <= AETHER_DELIVERY_MAX_PAYLOAD &&
                         n->pending_delivery_bytes + plain_len <= AETHER_DELIVERY_MAX_BYTES) {
@@ -1257,6 +1255,7 @@ static int aether_peer_send_frame(AetherNode *n, AetherPeer *p,
                             pending->id = id;
                             memcpy(pending->peer_id, p->node_id, AETHER_NODE_ID_SIZE);
                             pending->used = true;
+                            n->pending_delivery_count++;
                             n->pending_delivery_bytes += plain_len;
                         } else {
                             fprintf(stderr, "[delivery] retry queue allocation failed; no retries for this message\n");
