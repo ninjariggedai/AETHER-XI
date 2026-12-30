@@ -1859,6 +1859,13 @@ static void aether_dht_bootstrap_round(AetherNode *n)
 /* Frame handler                                                              */
 /* -------------------------------------------------------------------------- */
 
+static bool aether_peer_identity_matches_expected(const AetherPeer *p,
+                                                       const uint8_t node_id[AETHER_NODE_ID_SIZE])
+{
+    return !p->has_expected_node_id ||
+           sodium_memcmp(p->expected_node_id, node_id, AETHER_NODE_ID_SIZE) == 0;
+}
+
 static void aether_handle_frame(AetherNode *n, AetherPeer *p,
                                 AetherFrame *f, const uint8_t *payload)
 {
@@ -1878,8 +1885,7 @@ static void aether_handle_frame(AetherNode *n, AetherPeer *p,
         if (f->payload_len != sizeof(AetherHelloPayload))
             return;
         const AetherHelloPayload *h = (const AetherHelloPayload *)payload;
-        if (p->has_expected_node_id &&
-            sodium_memcmp(p->expected_node_id, h->node_id, AETHER_NODE_ID_SIZE) != 0) {
+        if (!aether_peer_identity_matches_expected(p, h->node_id)) {
             char expected[17], actual[17];
             aether_hex(p->expected_node_id, 8, expected, sizeof(expected));
             aether_hex(h->node_id, 8, actual, sizeof(actual));
