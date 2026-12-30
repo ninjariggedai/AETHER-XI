@@ -114,7 +114,7 @@ int main(void)
     discovered.authenticated_endpoint = true;
     if (!aether_dht_contact_is_dialable(&discovered))
         return 12;
-    discovered.address[0] = '\\0';
+    discovered.address[0] = '\0';
     if (aether_dht_contact_is_dialable(&discovered))
         return 13;
 
