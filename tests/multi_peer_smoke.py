@@ -155,5 +155,121 @@ def main() -> None:
             a.close()
 
 
+class DropFirstAckProxy:
+    """TCP frame proxy that drops exactly the first ACK from its target."""
+    def __init__(self, target_port: int):
+        self.target_port = target_port
+        self.listener = socket.socket()
+        self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(1)
+        self.port = int(self.listener.getsockname()[1])
+        self.dropped = threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    @staticmethod
+    def _read_exact(sock: socket.socket, size: int) -> bytes | None:
+        chunks = bytearray()
+        while len(chunks) < size:
+            part = sock.recv(size - len(chunks))
+            if not part:
+                return None
+            chunks.extend(part)
+        return bytes(chunks)
+
+    def _relay(self, source: socket.socket, destination: socket.socket,
+               inspect_ack: bool) -> None:
+        try:
+            while True:
+                header = self._read_exact(source, 130)
+                if header is None:
+                    return
+                payload_len = int.from_bytes(header[126:130], "big")
+                payload = self._read_exact(source, payload_len) if payload_len else b""
+                if payload is None:
+                    return
+                frame_type = int.from_bytes(header[6:8], "big")
+                if inspect_ack and frame_type == 8 and not self.dropped.is_set():
+                    self.dropped.set()
+                    continue
+                destination.sendall(header + payload)
+        except (OSError, ConnectionError):
+            return
+
+    def _run(self) -> None:
+        upstream = None
+        downstream = None
+        try:
+            downstream, _ = self.listener.accept()
+            upstream = socket.create_connection(("127.0.0.1", self.target_port), timeout=5)
+            threading.Thread(target=self._relay, args=(downstream, upstream, False),
+                             daemon=True).start()
+            self._relay(upstream, downstream, True)
+        except OSError:
+            pass
+        finally:
+            for sock in (upstream, downstream, self.listener):
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+
+    def close(self) -> None:
+        try:
+            self.listener.close()
+        except OSError:
+            pass
+
+
+def retry_after_lost_ack(binary: str) -> None:
+    with tempfile.TemporaryDirectory(prefix="aether-retry-") as workdir:
+        receiver_port, sender_port = free_port(), free_port()
+        while sender_port == receiver_port:
+            sender_port = free_port()
+        receiver = Node(binary, receiver_port, workdir)
+        proxy = None
+        sender = None
+        try:
+            if not receiver.wait_for("AETHER", 5):
+                raise SystemExit("Retry-test receiver failed to start:\n" + receiver.snapshot())
+            proxy = DropFirstAckProxy(receiver_port)
+            sender = Node(binary, sender_port, workdir, ("127.0.0.1", proxy.port))
+            if not sender.wait_for("[secure]", 12) or not receiver.wait_for("[secure]", 12):
+                raise SystemExit("Retry-test nodes did not authenticate.\nSender:\n"
+                                 + sender.snapshot() + "\nReceiver:\n" + receiver.snapshot())
+            marker = "AETHER_XI_RETRY_AFTER_DROPPED_ACK"
+            sender.command("send all " + marker)
+            if not receiver.wait_for(marker, 8):
+                raise SystemExit("Retry-test receiver did not decrypt initial DATA:\n"
+                                 + receiver.snapshot())
+            if not proxy.dropped.wait(5):
+                raise SystemExit("Proxy did not intercept the first ACK.")
+            if not sender.wait_for("[ack]", 8):
+                raise SystemExit("Sender did not receive the retry ACK:\n" + sender.snapshot())
+            sender.command("stats")
+            if not sender.wait_for("retried=1", 5):
+                raise SystemExit("Sender did not report exactly one retransmission:\n"
+                                 + sender.snapshot())
+            delivered = sum(marker in line for line in receiver.snapshot().splitlines())
+            if delivered != 1:
+                raise SystemExit(f"Duplicate DATA reached the application {delivered} times:\n"
+                                 + receiver.snapshot())
+            if not any("status=matched" in line for line in sender.snapshot().splitlines()
+                       if "[ack]" in line):
+                raise SystemExit("Retry ACK did not match the original delivery:\n"
+                                 + sender.snapshot())
+            print("PASS: first ACK was dropped; sender retransmitted with the same delivery ID; "
+                  "receiver ACKed the duplicate without redelivering the DATA.")
+        finally:
+            if sender is not None:
+                sender.close()
+            receiver.close()
+            if proxy is not None:
+                proxy.close()
+
+
 if __name__ == "__main__":
     main()
+    retry_after_lost_ack(str(Path("aether_xi").resolve()))
