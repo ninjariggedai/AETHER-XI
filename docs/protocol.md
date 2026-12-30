@@ -21,7 +21,7 @@ The current packed frame header is 130 bytes. Multi-byte integers are encoded in
 | 94 | 32 | Causal root | Causal metadata / delivery identifier |
 | 126 | 4 | Payload length | Wire payload length, including AEAD tag when encrypted |
 
-The receiver currently checks the magic, exact protocol version, and maximum payload length. A broader validation matrix (known frame types, legal flag combinations, TTL bounds, deadline policy, destination rules, and per-type payload constraints) remains necessary.
+The receiver checks the magic, exact protocol version, supported frame type, known flag-bit mask, and maximum payload length. Native unit tests cover valid headers plus rejection of unknown types, undefined flags, oversized payloads, invalid versions, and invalid magic. A broader validation matrix (legal per-type flag combinations, TTL bounds, deadline policy, destination rules, and per-type payload constraints) remains necessary.
 
 ## DATA delivery identifier and ACK
 
