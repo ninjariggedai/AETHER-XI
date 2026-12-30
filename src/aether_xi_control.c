@@ -66,6 +66,8 @@
 #define AETHER_DHT_ALPHA              3    /* contacts queried per bootstrap round */
 #define AETHER_DHT_MAX_RESULTS        8    /* contacts returned per FIND_NODE reply */
 #define AETHER_DHT_BOOTSTRAP_MS   30000ULL /* how often we run a discovery round */
+#define AETHER_ENDPOINT_MAGIC       0x41455042u /* AEPB */
+#define AETHER_ENDPOINT_VERSION     1u
 
 #define AETHER_NODE_ID_SIZE         crypto_sign_PUBLICKEYBYTES
 #define AETHER_SIGN_SECRET_SIZE     crypto_sign_SECRETKEYBYTES
@@ -472,6 +474,21 @@ typedef struct {
     size_t count;
 } AetherDHTBucket;
 
+typedef struct {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t reserved;
+    uint8_t node_id[AETHER_NODE_ID_SIZE];
+    char address[160];
+    uint8_t digest[AETHER_HASH_SIZE];
+} AetherEndpointRecord;
+
+static int aether_write_all_fd(int fd, const uint8_t *data, size_t len);
+static int aether_endpoint_store(AetherNode *n,
+                                 const uint8_t node_id[AETHER_NODE_ID_SIZE],
+                                 const char *address);
+static int aether_endpoint_load(AetherNode *n);
+
 /* -------------------------------------------------------------------------- */
 /* Node                                                                       */
 /* -------------------------------------------------------------------------- */
@@ -510,6 +527,7 @@ typedef struct {
     size_t pending_delivery_bytes;
     char delivery_dir[256];
     char inbox_dir[256];
+    char endpoint_dir[256];
     uint64_t deliveries_retried;
     uint64_t deliveries_acked;
     uint64_t deliveries_expired;
@@ -717,6 +735,120 @@ static int aether_dht_distance_cmp(const uint8_t id_a[AETHER_NODE_ID_SIZE],
     return 0;
 }
 
+static bool aether_endpoint_address_valid(const char *address)
+{
+    if (!address) return false;
+    size_t len = strnlen(address, 160);
+    if (len == 0 || len >= 160) return false;
+    const char *colon = strrchr(address, ':');
+    if (!colon || colon == address || !colon[1]) return false;
+    unsigned long port = 0;
+    for (const unsigned char *p = (const unsigned char *)colon + 1; *p; p++) {
+        if (*p < '0' || *p > '9') return false;
+        port = port * 10 + (unsigned long)(*p - '0');
+        if (port > 65535) return false;
+    }
+    if (port == 0) return false;
+    for (const unsigned char *p = (const unsigned char *)address; p < (const unsigned char *)colon; p++) {
+        if (*p <= 0x20 || *p >= 0x7f || *p == '/' || *p == '\\') return false;
+    }
+    return true;
+}
+
+static int aether_endpoint_path(AetherNode *n,
+                                const uint8_t node_id[AETHER_NODE_ID_SIZE],
+                                char *out, size_t out_len)
+{
+    char hex[AETHER_NODE_ID_SIZE * 2 + 1];
+    sodium_bin2hex(hex, sizeof(hex), node_id, AETHER_NODE_ID_SIZE);
+    int used = snprintf(out, out_len, "%s/%s.endpoint", n->endpoint_dir, hex);
+    return used > 0 && (size_t)used < out_len ? 0 : -1;
+}
+
+static int aether_endpoint_store(AetherNode *n,
+                                 const uint8_t node_id[AETHER_NODE_ID_SIZE],
+                                 const char *address)
+{
+    if (!n->endpoint_dir[0] || !aether_endpoint_address_valid(address)) {
+        errno = EINVAL;
+        return -1;
+    }
+    char path[512], temp[560], suffix[17];
+    if (aether_endpoint_path(n, node_id, path, sizeof(path)) != 0) return -1;
+    AetherEndpointRecord rec;
+    memset(&rec, 0, sizeof(rec));
+    rec.magic = AETHER_ENDPOINT_MAGIC;
+    rec.version = AETHER_ENDPOINT_VERSION;
+    memcpy(rec.node_id, node_id, sizeof(rec.node_id));
+    snprintf(rec.address, sizeof(rec.address), "%s", address);
+    crypto_generichash(rec.digest, sizeof(rec.digest),
+                       (const uint8_t *)&rec, offsetof(AetherEndpointRecord, digest),
+                       NULL, 0);
+    uint8_t nonce[8];
+    randombytes_buf(nonce, sizeof(nonce));
+    sodium_bin2hex(suffix, sizeof(suffix), nonce, sizeof(nonce));
+    int used = snprintf(temp, sizeof(temp), "%s.tmp-%s", path, suffix);
+    if (used <= 0 || (size_t)used >= sizeof(temp)) { errno = ENAMETOOLONG; return -1; }
+    int fd = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return -1;
+    int rc = aether_write_all_fd(fd, (const uint8_t *)&rec, sizeof(rec));
+    if (rc == 0 && fsync(fd) != 0) rc = -1;
+    int saved = errno;
+    if (close(fd) != 0 && rc == 0) { rc = -1; saved = errno; }
+    if (rc == 0 && rename(temp, path) != 0) { rc = -1; saved = errno; }
+    if (rc == 0) {
+        int dfd = open(n->endpoint_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (dfd < 0 || fsync(dfd) != 0) { rc = -1; saved = errno; }
+        if (dfd >= 0) close(dfd);
+    }
+    if (rc != 0) { unlink(temp); errno = saved; return -1; }
+    return 0;
+}
+
+static int aether_endpoint_load(AetherNode *n)
+{
+    DIR *dir = opendir(n->endpoint_dir);
+    if (!dir) return errno == ENOENT ? 0 : -1;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        size_t name_len = strlen(ent->d_name);
+        if (name_len != AETHER_NODE_ID_SIZE * 2 + sizeof(".endpoint") - 1 ||
+            strcmp(ent->d_name + AETHER_NODE_ID_SIZE * 2, ".endpoint") != 0)
+            continue;
+        uint8_t filename_id[AETHER_NODE_ID_SIZE];
+        if (sodium_hex2bin(filename_id, sizeof(filename_id), ent->d_name,
+                           AETHER_NODE_ID_SIZE * 2, NULL, NULL, NULL) != 0)
+            continue;
+        char path[512];
+        int used = snprintf(path, sizeof(path), "%s/%s", n->endpoint_dir, ent->d_name);
+        if (used <= 0 || (size_t)used >= sizeof(path)) continue;
+        int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        if (fd < 0) continue;
+        AetherEndpointRecord rec;
+        struct stat st;
+        ssize_t got = read(fd, &rec, sizeof(rec));
+        int valid = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+                    st.st_size == (off_t)sizeof(rec) && got == (ssize_t)sizeof(rec) &&
+                    rec.magic == AETHER_ENDPOINT_MAGIC &&
+                    rec.version == AETHER_ENDPOINT_VERSION &&
+                    sodium_memcmp(rec.node_id, filename_id, sizeof(filename_id)) == 0 &&
+                    sodium_memcmp(rec.node_id, n->identity.public_key, AETHER_NODE_ID_SIZE) != 0 &&
+                    memchr(rec.address, '\0', sizeof(rec.address)) != NULL &&
+                    aether_endpoint_address_valid(rec.address);
+        uint8_t digest[AETHER_HASH_SIZE];
+        if (valid) {
+            crypto_generichash(digest, sizeof(digest), (const uint8_t *)&rec,
+                               offsetof(AetherEndpointRecord, digest), NULL, 0);
+            valid = sodium_memcmp(digest, rec.digest, sizeof(digest)) == 0;
+        }
+        close(fd);
+        if (valid)
+            aether_dht_insert(n, rec.node_id, rec.address, true);
+    }
+    closedir(dir);
+    return 0;
+}
+
 static void aether_dht_insert(AetherNode *n, const uint8_t node_id[AETHER_NODE_ID_SIZE],
                                const char *address, bool authenticated_endpoint)
 {
@@ -735,8 +867,11 @@ static void aether_dht_insert(AetherNode *n, const uint8_t node_id[AETHER_NODE_I
             if (address && address[0] &&
                 (authenticated_endpoint || !b->contacts[i].authenticated_endpoint)) {
                 snprintf(b->contacts[i].address, sizeof(b->contacts[i].address), "%s", address);
-                if (authenticated_endpoint)
+                if (authenticated_endpoint) {
                     b->contacts[i].authenticated_endpoint = true;
+                    if (aether_endpoint_store(n, node_id, address) != 0)
+                        fprintf(stderr, "[dht] endpoint persistence failed: %s\n", strerror(errno));
+                }
             }
             b->contacts[i].last_seen_ms = now;
             return;
@@ -762,6 +897,9 @@ static void aether_dht_insert(AetherNode *n, const uint8_t node_id[AETHER_NODE_I
     snprintf(c->address, sizeof(c->address), "%s", address ? address : "");
     c->authenticated_endpoint = authenticated_endpoint;
     c->last_seen_ms = now;
+    if (authenticated_endpoint && address && address[0] &&
+        aether_endpoint_store(n, node_id, address) != 0)
+        fprintf(stderr, "[dht] endpoint persistence failed: %s\n", strerror(errno));
 }
 
 /* Collects up to max_out contacts closest to target across all buckets,
@@ -2907,6 +3045,13 @@ int main(int argc, char **argv)
     snprintf(node.inbox_dir, sizeof(node.inbox_dir), "%s/inbox-%s", AETHER_IDENTITY_DIR, argv[1]);
     if (mkdir(node.inbox_dir, 0700) < 0 && errno != EEXIST) {
         perror("durable inbox directory"); return 1;
+    }
+    snprintf(node.endpoint_dir, sizeof(node.endpoint_dir), "%s/endpoints-%s", AETHER_IDENTITY_DIR, argv[1]);
+    if (mkdir(node.endpoint_dir, 0700) < 0 && errno != EEXIST) {
+        perror("authenticated endpoint directory"); return 1;
+    }
+    if (aether_endpoint_load(&node) != 0) {
+        fprintf(stderr, "authenticated endpoint recovery failed\\n"); return 1;
     }
     if (aether_journal_load(&node) != 0) {
         fprintf(stderr, "delivery journal recovery failed\\n"); return 1;
