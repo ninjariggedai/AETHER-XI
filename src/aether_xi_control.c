@@ -811,7 +811,8 @@ static int aether_endpoint_path(AetherNode *n,
 
 static int aether_endpoint_store(AetherNode *n,
                                  const uint8_t node_id[AETHER_NODE_ID_SIZE],
-                                 const char *address)
+                                 const char *address, uint8_t dial_failures,
+                                 uint64_t next_dial_wall_ms)
 {
     if (!n->endpoint_dir[0] || !aether_endpoint_address_valid(address) ||
         aether_endpoint_dir_validate(n->endpoint_dir) != 0) {
