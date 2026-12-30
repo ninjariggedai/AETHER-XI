@@ -16,10 +16,8 @@ int main(void)
 
     memcpy(peer.expected_node_id, expected, sizeof(expected));
     peer.has_expected_node_id = true;
-    if (aether_peer_identity_matches_expected(&peer, expected))
-        ; /* expected identity is accepted */
-    else
-        return 2;
+    if (!aether_peer_identity_matches_expected(&peer, expected))
+        return 2; /* expected identity is accepted */
 
     if (aether_peer_identity_matches_expected(&peer, actual))
         return 3; /* wrong identity at the advertised endpoint must fail */
