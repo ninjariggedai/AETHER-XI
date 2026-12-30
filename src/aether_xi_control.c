@@ -1466,7 +1466,7 @@ static int aether_journal_load(AetherNode *n)
     if (!dir) return errno == ENOENT ? 0 : -1;
     struct dirent *ent;
     while ((ent = readdir(dir)) != NULL) {
-        if (!strstr(ent->d_name, ".pending")) continue;
+        if (!strstr(ent->d_name, ".pending") || strstr(ent->d_name, ".pending.tmp-")) continue;
         char path[512];
         int pn = snprintf(path, sizeof(path), "%s/%s", n->delivery_dir, ent->d_name);
         if (pn <= 0 || (size_t)pn >= sizeof(path)) continue;
