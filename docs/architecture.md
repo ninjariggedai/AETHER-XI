@@ -8,15 +8,15 @@ AETHER XI is an experimental peer-to-peer transport and distributed-systems foun
 
 The C node currently contains native networking, peer discovery, routing and DHT-oriented functionality, Ed25519 identity primitives, ChaCha20-Poly1305 encrypted data frames, and command-line operations for peers, routes, objects, agents, identity, statistics, and data operations.
 
-The Python bridge starts a native node process and exposes a loopback HTTP interface for status, peers, routes, logs, and commands. It is a development bridge with bounded command bodies, a same-origin check when an Origin header is present, and serialized CLI command windows. It still has no user authentication or robust CSRF token, and command output attribution remains timing-based rather than request-correlated.
+The Python bridge starts a native node process and exposes a loopback HTTP interface for status, peers, routes, logs, and commands. It remains a development bridge: it binds to loopback, enforces bounded JSON command bodies, requires an exact loopback Origin/Host pair for browser writes, rejects non-JSON writes, and serializes CLI command windows. It has no user authentication, and command output attribution remains timing-based rather than request-correlated. Origin/Host checks are browser CSRF and DNS-rebinding defenses, not authentication against other local processes.
 
-CI compiles the C source against libsodium, checks Python/shell/browser-JavaScript syntax, tests native frame decoder rejection boundaries, exercises native startup and clean shutdown, and runs a three-process test that authenticates one sender with two peers, delivers encrypted broadcast DATA to both, and checks both ACKs echo the same delivery identifier. This does not establish full protocol correctness, interoperability beyond the tested scenario, or security.
+CI compiles the C source against libsodium, checks Python/shell/browser-JavaScript syntax, tests native frame decoder rejection boundaries, runs 200,000 deterministic randomized/mutated decoder inputs under AddressSanitizer and UndefinedBehaviorSanitizer, exercises native startup and clean shutdown, and runs a three-process test that authenticates one sender with two peers, delivers encrypted broadcast DATA to both, and checks both peer-scoped ACKs echo and match the same delivery identifier. It also exercises the local HTTP bridge's status/UI/command endpoints and rejects missing or foreign Origin, hostile Host, and non-JSON writes. These are targeted regression checks, not full protocol conformance, comprehensive fuzzing, interoperability, or a security certification.
 
 ## Architectural direction
 
 ### 1. Transport and protocol
 - Define a versioned, length-bounded wire format with explicit message type, protocol version, sender identity, message identifier, sequence/epoch, and payload length.
-- DATA/ACK frames now preserve a 128-bit delivery identifier in bytes 16–31 of the `causal_root` field; ACKs echo that identifier, and duplicate DATA can trigger another ACK. The current sender logs the identifier but does not yet maintain an outstanding-delivery table, retry timer, or end-to-end receipt state. See [the current wire notes](protocol.md). Reject stale, malformed, oversized, or unauthenticated frames before expensive processing.
+- DATA/ACK frames preserve a 128-bit delivery identifier in bytes 16–31 of the `causal_root` field. ACKs echo that identifier; the sender maintains a bounded in-memory pending table keyed by direct peer identity and message ID, and duplicate DATA can trigger another ACK. Pending records expire after 60 seconds; there is not yet a retry engine, durable outbox, or end-to-end routed receipt state. See [the current wire notes](protocol.md). Reject stale, malformed, oversized, or unauthenticated frames before expensive processing.
 - Specify delivery semantics (best effort, acknowledged, or durable) per message class. Do not imply reliable delivery where it is not implemented.
 - Expand the current three-node broadcast test into protocol conformance tests; add packet loss, duplicate/replay, malformed-frame, reconnect, and multi-node topology tests; add fuzzing.
 
@@ -45,7 +45,7 @@ CI compiles the C source against libsodium, checks Python/shell/browser-JavaScri
 
 1. Reproducible builds and baseline tests.
 2. Versioned protocol specification, message-ID-correlated ACKs, and delivery-state tracking/retries.
-3. Expand multi-node integration, fault injection, replay/duplicate tests, and fuzzing.
+3. Expand multi-node integration with packet-loss and reconnect fault injection; add session-restart and replay/duplicate scenarios, protocol fixtures, and coverage-guided fuzzing.
 4. Identity lifecycle, trust policy, and capability authorization.
 5. Authenticated control API and structured event model.
 6. Agent runtime integration and interoperable task delegation.
