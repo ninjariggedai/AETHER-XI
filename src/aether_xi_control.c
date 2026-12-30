@@ -906,7 +906,9 @@ static int aether_endpoint_load(AetherNode *n)
             }
         } else valid = false;
         if (valid) {
-            valid = sodium_memcmp(rec.node_id, filename_id, sizeof(filename_id)) == 0 &&
+            valid = rec.magic == AETHER_ENDPOINT_MAGIC &&
+                    rec.version == AETHER_ENDPOINT_VERSION &&
+                    sodium_memcmp(rec.node_id, filename_id, sizeof(filename_id)) == 0 &&
                     sodium_memcmp(rec.node_id, n->identity.public_key, AETHER_NODE_ID_SIZE) != 0 &&
                     memchr(rec.address, '\0', sizeof(rec.address)) != NULL &&
                     aether_endpoint_address_valid(rec.address);
