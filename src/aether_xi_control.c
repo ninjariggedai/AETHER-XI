@@ -983,9 +983,9 @@ static int aether_endpoint_load(AetherNode *n)
                 }
                 contact->dial_failures = persisted_failures;
                 contact->next_dial_wall_ms = persisted_deadline;
-                if (legacy_format &&
-                    aether_endpoint_store(n, contact->node_id, contact->address, 0, 0) != 0)
-                    fprintf(stderr, "[dht] legacy endpoint migration failed: %s\\n",
+                if (aether_endpoint_store(n, contact->node_id, contact->address,
+                                          persisted_failures, persisted_deadline) != 0)
+                    fprintf(stderr, "[dht] endpoint recovery persistence failed: %s\\n",
                             strerror(errno));
                 break;
             }
