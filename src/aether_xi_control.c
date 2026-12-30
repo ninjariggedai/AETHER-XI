@@ -306,6 +306,9 @@ typedef struct {
     uint8_t peer_id[AETHER_NODE_ID_SIZE];
     uint64_t created_ms;
     uint64_t next_retry_ms;
+    uint64_t created_wall_ms;
+    uint64_t expires_wall_ms;
+    uint64_t next_retry_wall_ms;
     uint8_t retries;
     AetherFrame frame;
     uint8_t *payload;
@@ -1097,7 +1100,23 @@ static bool aether_seen_before(AetherNode *n, const AetherMessageID *id,
 }
 
 #define AETHER_JOURNAL_MAGIC 0x4158444au
-#define AETHER_JOURNAL_VERSION 1u
+#define AETHER_JOURNAL_VERSION 2u
+#define AETHER_JOURNAL_VERSION_LEGACY 1u
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t reserved;
+    uint8_t peer_id[AETHER_NODE_ID_SIZE];
+    AetherFrame frame;
+    uint32_t payload_len;
+    uint64_t created_wall_ms;
+    uint64_t expires_wall_ms;
+    uint64_t next_retry_wall_ms;
+    uint8_t retries;
+    uint8_t reserved2[7];
+    uint8_t digest[AETHER_HASH_SIZE];
+} AetherJournalRecord;
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;
@@ -1107,7 +1126,7 @@ typedef struct __attribute__((packed)) {
     AetherFrame frame;
     uint32_t payload_len;
     uint8_t digest[AETHER_HASH_SIZE];
-} AetherJournalRecord;
+} AetherJournalRecordV1;
 
 static int aether_write_all_fd(int fd, const uint8_t *data, size_t len);
 
@@ -1263,6 +1282,10 @@ static int aether_journal_store(AetherNode *n, const AetherPendingDelivery *p)
     memcpy(rec.peer_id, p->peer_id, sizeof(rec.peer_id));
     rec.frame = p->frame;
     rec.payload_len = (uint32_t)p->payload_len;
+    rec.created_wall_ms = p->created_wall_ms;
+    rec.expires_wall_ms = p->expires_wall_ms;
+    rec.next_retry_wall_ms = p->next_retry_wall_ms;
+    rec.retries = p->retries;
     crypto_generichash_state st;
     crypto_generichash_init(&st, NULL, 0, AETHER_HASH_SIZE);
     crypto_generichash_update(&st, (const uint8_t *)&rec, offsetof(AetherJournalRecord, digest));
@@ -1317,12 +1340,40 @@ static int aether_journal_load(AetherNode *n)
         int fd = open(path, O_RDONLY | O_NOFOLLOW);
         if (fd < 0) continue;
         AetherJournalRecord rec;
+        AetherJournalRecordV1 legacy;
+        memset(&rec, 0, sizeof(rec));
         struct stat file_stat;
-        ssize_t got = read(fd, &rec, sizeof(rec));
-        if (fstat(fd, &file_stat) != 0 || !S_ISREG(file_stat.st_mode) ||
-            got != (ssize_t)sizeof(rec) || rec.magic != AETHER_JOURNAL_MAGIC ||
-            rec.version != AETHER_JOURNAL_VERSION || rec.payload_len > AETHER_DELIVERY_MAX_PAYLOAD ||
-            file_stat.st_size != (off_t)sizeof(rec) + (off_t)rec.payload_len) {
+        uint32_t magic = 0;
+        uint16_t version = 0;
+        if (read(fd, &magic, sizeof(magic)) != (ssize_t)sizeof(magic) ||
+            read(fd, &version, sizeof(version)) != (ssize_t)sizeof(version) ||
+            lseek(fd, 0, SEEK_SET) < 0 || fstat(fd, &file_stat) != 0 ||
+            !S_ISREG(file_stat.st_mode) || magic != AETHER_JOURNAL_MAGIC) {
+            close(fd); continue;
+        }
+        bool legacy_format = false;
+        size_t record_size = 0;
+        if (version == AETHER_JOURNAL_VERSION) {
+            ssize_t got = read(fd, &rec, sizeof(rec));
+            record_size = sizeof(rec);
+            if (got != (ssize_t)sizeof(rec)) { close(fd); continue; }
+        } else if (version == AETHER_JOURNAL_VERSION_LEGACY) {
+            ssize_t got = read(fd, &legacy, sizeof(legacy));
+            record_size = sizeof(legacy);
+            if (got != (ssize_t)sizeof(legacy)) { close(fd); continue; }
+            legacy_format = true;
+            rec.magic = legacy.magic;
+            rec.version = AETHER_JOURNAL_VERSION;
+            memcpy(rec.peer_id, legacy.peer_id, sizeof(rec.peer_id));
+            rec.frame = legacy.frame;
+            rec.payload_len = legacy.payload_len;
+            memcpy(rec.digest, legacy.digest, sizeof(rec.digest));
+            rec.created_wall_ms = aether_wall_ms();
+            rec.expires_wall_ms = rec.created_wall_ms + AETHER_DELIVERY_TIMEOUT_MS;
+            rec.next_retry_wall_ms = rec.created_wall_ms + AETHER_DELIVERY_RETRY_BASE_MS;
+        } else { close(fd); continue; }
+        if (rec.payload_len > AETHER_DELIVERY_MAX_PAYLOAD ||
+            file_stat.st_size != (off_t)record_size + (off_t)rec.payload_len) {
             close(fd); continue;
         }
         uint8_t *payload = malloc(rec.payload_len ? rec.payload_len : 1);
@@ -1338,13 +1389,25 @@ static int aether_journal_load(AetherNode *n)
         uint8_t digest[AETHER_HASH_SIZE];
         crypto_generichash_state st;
         crypto_generichash_init(&st, NULL, 0, sizeof(digest));
-        crypto_generichash_update(&st, (const uint8_t *)&rec, offsetof(AetherJournalRecord, digest));
         if (off == rec.payload_len && rec.frame.type == AETHER_DATA &&
             rec.frame.payload_len == rec.payload_len) {
+            if (legacy_format)
+                crypto_generichash_update(&st, (const uint8_t *)&legacy,
+                                          offsetof(AetherJournalRecordV1, digest));
+            else
+                crypto_generichash_update(&st, (const uint8_t *)&rec,
+                                          offsetof(AetherJournalRecord, digest));
             if (rec.payload_len) crypto_generichash_update(&st, payload, rec.payload_len);
             crypto_generichash_final(&st, digest, sizeof(digest));
         } else memset(digest, 0, sizeof(digest));
-        if (off != rec.payload_len || sodium_memcmp(digest, rec.digest, sizeof(digest)) != 0 ||
+        uint64_t wall_now = aether_wall_ms();
+        bool time_valid = rec.created_wall_ms > 0 &&
+            rec.expires_wall_ms >= rec.created_wall_ms &&
+            rec.expires_wall_ms - rec.created_wall_ms <= AETHER_DELIVERY_TIMEOUT_MS &&
+            wall_now >= rec.created_wall_ms && wall_now < rec.expires_wall_ms;
+        if (off != rec.payload_len ||
+            sodium_memcmp(digest, rec.digest, sizeof(digest)) != 0 ||
+            !time_valid || rec.retries > AETHER_DELIVERY_MAX_RETRIES ||
             n->pending_delivery_count >= AETHER_MAX_PENDING_DELIVERIES ||
             n->pending_delivery_bytes + rec.payload_len > AETHER_DELIVERY_MAX_BYTES) {
             sodium_memzero(payload, rec.payload_len); free(payload); continue;
@@ -1359,8 +1422,15 @@ static int aether_journal_load(AetherNode *n)
         p->frame = rec.frame;
         p->payload = payload;
         p->payload_len = rec.payload_len;
-        p->created_ms = aether_now_ms();
-        p->next_retry_ms = p->created_ms + AETHER_DELIVERY_RETRY_BASE_MS;
+        uint64_t mono_now = aether_now_ms();
+        uint64_t remaining = rec.expires_wall_ms - wall_now;
+        p->created_wall_ms = rec.created_wall_ms;
+        p->expires_wall_ms = rec.expires_wall_ms;
+        p->next_retry_wall_ms = rec.next_retry_wall_ms;
+        p->retries = rec.retries;
+        p->created_ms = mono_now - (AETHER_DELIVERY_TIMEOUT_MS - remaining);
+        p->next_retry_ms = rec.next_retry_wall_ms > wall_now
+            ? mono_now + (rec.next_retry_wall_ms - wall_now) : mono_now;
         p->used = true;
         n->pending_delivery_count++;
         n->pending_delivery_bytes += p->payload_len;
@@ -1658,6 +1728,9 @@ static int aether_pending_prepare(AetherNode *n, AetherPeer *peer,
     pending->frame = *frame;
     pending->created_ms = aether_now_ms();
     pending->next_retry_ms = pending->created_ms + AETHER_DELIVERY_RETRY_BASE_MS;
+    pending->created_wall_ms = aether_wall_ms();
+    pending->expires_wall_ms = pending->created_wall_ms + AETHER_DELIVERY_TIMEOUT_MS;
+    pending->next_retry_wall_ms = pending->created_wall_ms + AETHER_DELIVERY_RETRY_BASE_MS;
     pending->id = id;
     memcpy(pending->peer_id, peer->node_id, AETHER_NODE_ID_SIZE);
     pending->used = true;
@@ -1781,6 +1854,8 @@ static int aether_peer_send_frame(AetherNode *n, AetherPeer *p,
                 if (pending->used && aether_message_id_equal(&pending->id, &id) &&
                     sodium_memcmp(pending->peer_id, p->node_id, AETHER_NODE_ID_SIZE) == 0) {
                     pending->retries++;
+                    pending->next_retry_wall_ms = aether_wall_ms() + AETHER_DELIVERY_RETRY_BASE_MS;
+                    (void)aether_journal_store(n, pending);
                     n->deliveries_retried++;
                     char retry_id[33];
                     aether_hex(pending->id.bytes, sizeof(pending->id.bytes), retry_id, sizeof(retry_id));
@@ -2790,6 +2865,8 @@ static void aether_maintenance(AetherNode *n)
             }
             if (delay > 16000ULL) delay = 16000ULL;
             pending->next_retry_ms = now + delay;
+            pending->next_retry_wall_ms = aether_wall_ms() + delay;
+            (void)aether_journal_store(n, pending);
         }
     }
 
