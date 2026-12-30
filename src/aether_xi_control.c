@@ -78,6 +78,7 @@
 #define AETHER_ROUTE_TIMEOUT_MS     120000ULL
 #define AETHER_MAINTENANCE_MS       500ULL
 #define AETHER_CONNECT_TIMEOUT_MS   10000ULL   /* runtime async connect() gives up after this */
+#define AETHER_SEND_TIMEOUT_MS      2000ULL    /* bound backpressure on nonblocking peer sockets */
 #define AETHER_ROUTE_GOSSIP_MS      3000ULL
 #define AETHER_RATE_LIMIT           2048
 #define AETHER_LIGHTCONE_TOLERANCE  5000ULL
@@ -529,19 +530,42 @@ static int aether_set_nonblocking(int fd)
 
 static int aether_send_all(int fd, const uint8_t *data, size_t length)
 {
+    const uint64_t deadline = aether_now_ms() + AETHER_SEND_TIMEOUT_MS;
     while (length) {
-        ssize_t s = send(fd, data, length, MSG_NOSIGNAL);
-        if (s < 0) {
-            if (errno == EINTR)
-                continue;
-            if (errno == EAGAIN || errno == EWOULDBLOCK)
-                continue;
+        ssize_t sent = send(fd, data, length, MSG_NOSIGNAL);
+        if (sent > 0) {
+            data += sent;
+            length -= (size_t)sent;
+            continue;
+        }
+        if (sent == 0)
+            return -1;
+        if (errno == EINTR)
+            continue;
+        if (errno != EAGAIN && errno != EWOULDBLOCK)
+            return -1;
+
+        uint64_t now = aether_now_ms();
+        if (now >= deadline) {
+            errno = ETIMEDOUT;
             return -1;
         }
-        if (s == 0)
+        int remaining = (int)(deadline - now);
+        struct pollfd waitfd = {.fd = fd, .events = POLLOUT};
+        int ready;
+        do {
+            ready = poll(&waitfd, 1, remaining);
+        } while (ready < 0 && errno == EINTR);
+        if (ready == 0) {
+            errno = ETIMEDOUT;
             return -1;
-        data += s;
-        length -= (size_t)s;
+        }
+        if (ready < 0)
+            return -1;
+        if (waitfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+            errno = EPIPE;
+            return -1;
+        }
     }
     return 0;
 }
