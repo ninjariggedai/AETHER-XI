@@ -247,6 +247,7 @@ static void aether_history_fold(AetherIdentity *id, const uint8_t *event, size_t
 }
 
 static int aether_open_private_dir(const char *path);
+static int aether_write_all_fd(int fd, const uint8_t *data, size_t len);
 
 static int aether_identity_parent(const char *path, char *parent, size_t parent_len,
                                   char *base, size_t base_len)
@@ -279,8 +280,7 @@ static int aether_identity_save(const AetherIdentity *id, const char *path)
     char parent[PATH_MAX], base[NAME_MAX + 1], temp[NAME_MAX + 32];
     if (aether_identity_parent(path, parent, sizeof(parent), base, sizeof(base)) != 0)
         return -1;
-    if (strcmp(parent, ".") == 0 &&
-        mkdir(AETHER_IDENTITY_DIR, 0700) < 0 && errno != EEXIST)
+    if (mkdir(parent, 0700) < 0 && errno != EEXIST)
         return -1;
     int dfd = aether_open_private_dir(parent);
     if (dfd < 0) return -1;
@@ -310,10 +310,9 @@ static int aether_identity_save(const AetherIdentity *id, const char *path)
 
 static int aether_identity_load(AetherIdentity *id, const char *path)
 {
-    char parent[PATH_MAX], base[NAME_MAX + 1], unused[2];
+    char parent[PATH_MAX], base[NAME_MAX + 1];
     if (aether_identity_parent(path, parent, sizeof(parent), base, sizeof(base)) != 0)
         return -1;
-    (void)unused;
     int dfd = aether_open_private_dir(parent);
     if (dfd < 0) return -1;
     int fd = openat(dfd, base, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
