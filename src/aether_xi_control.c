@@ -1978,7 +1978,7 @@ static void aether_handle_frame(AetherNode *n, AetherPeer *p,
         }
         p->state = PEER_ESTABLISHED;
         if (p->advertised_address[0])
-            aether_dht_insert(n, p->node_id, p->advertised_address);
+            aether_dht_insert(n, p->node_id, p->advertised_address, true);
         char id[17];
         aether_hex(p->node_id, 8, id, sizeof(id));
         printf("[secure] %s %s\\n", id, p->address);
