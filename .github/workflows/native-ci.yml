@@ -34,6 +34,11 @@ jobs:
           cc -O1 -g -std=c11 -Wall -Wextra -pthread tests/socket_backpressure_test.c -o /tmp/aether-socket-test $(pkg-config --cflags --libs libsodium) -pthread
           /tmp/aether-socket-test
 
+      - name: Test receiver duplicate suppression scope
+        run: |
+          cc -O1 -g -std=c11 -Wall -Wextra -pthread tests/seen_scope_test.c -o /tmp/aether-seen-test $(pkg-config --cflags --libs libsodium) -pthread
+          /tmp/aether-seen-test
+
       - name: Run decoder randomized smoke test under ASan and UBSan
         run: |
           cc -O1 -g -std=c11 -Wall -Wextra -fsanitize=address,undefined -fno-omit-frame-pointer tests/protocol_decode_fuzz_smoke.c -o /tmp/aether-decoder-fuzz-smoke $(pkg-config --cflags --libs libsodium) -pthread
