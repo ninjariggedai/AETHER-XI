@@ -2,25 +2,39 @@
 
 A decentralized mesh-node prototype built around a native C transport, a local Python control bridge, and a static project site.
 
+**Project site:** https://ninjariggedai.github.io/AETHER-XI/  
+**Source:** https://github.com/ninjariggedai/AETHER-XI
+
 ## Project status
 
-This repository is being populated from the recovered original AETHER XI source. The native C node has not yet been compiled or validated in a live two-node network in this environment.
+The repository preserves the recovered AETHER XI source and documents the distinction between existing implementation and proposed architecture.
 
-The recovered HTML preview contains hard-coded demonstration peers, counters, identity text, and event entries. It is intentionally not published as an operational dashboard. No synthetic network state should be presented as real.
+The current GitHub Actions native workflow has successfully:
+- Compiled the C node against libsodium on a GitHub Linux runner.
+- Checked Python bridge syntax.
+- Checked launcher shell syntax.
+
+These checks establish a reproducible compile and basic syntax validity only. They do not establish runtime correctness, interoperability, production security, or successful live multi-node operation. Live integration, fault-injection, fuzz, and adversarial tests remain open.
+
+The recovered legacy HTML preview contains hard-coded demonstration peers, counters, identity text, and event entries. It is retained as source material but is not published as an operational dashboard. No synthetic network state should be presented as real.
 
 ## Structure
 
 - `src/aether_xi_control.c` — native C node source.
 - `src/aether_control.py` — Python control bridge and local event journal.
 - `src/aether_xi_web_preview.html` — recovered legacy preview; contains hard-coded demo data and is not an operational dashboard.
-- `docs/` — GitHub Pages documentation site.
+- `docs/index.html` — static GitHub Pages project site.
+- `docs/architecture.md` — current implementation inventory and architecture direction.
+- `docs/identity.md` — visual identity and asset usage.
+- `docs/assets/aether-mark.svg` — scalable AETHER XI signature mark.
+- `.github/workflows/native-ci.yml` — native build and bridge checks.
 - `.github/workflows/pages.yml` — Pages deployment workflow.
 
 ## GitHub Pages
 
-Intended site URL: https://ninjariggedai.github.io/AETHER-XI/
+Site URL: https://ninjariggedai.github.io/AETHER-XI/
 
-In repository settings, choose **Settings → Pages → Build and deployment → GitHub Actions**. GitHub Pages serves static files only; it cannot run the native C node or Python bridge.
+GitHub Pages serves static files only; it cannot run the native C node or Python bridge.
 
 ## Native requirements
 
@@ -35,10 +49,15 @@ Example Debian/Ubuntu build command:
 cc -O2 -std=c11 -Wall -Wextra -pthread src/aether_xi_control.c -o aether_xi $(pkg-config --cflags --libs libsodium) -pthread
 ```
 
-## Security
+## Security boundary
 
-The Python bridge is intended to bind to loopback only. Do not expose it publicly without authentication and CSRF protections. The local journal is hash-chained, not signed; an attacker able to rewrite it can recompute the chain.
+The Python bridge is intended to bind to loopback only. Do not expose it publicly without authentication, origin validation, CSRF protection, strict command allowlisting, request limits, and structured request-correlated responses. The local journal is hash-chained, not signed; an attacker able to rewrite it can recompute the chain.
 
-## Validation status
+See [the architecture direction](docs/architecture.md) for protocol, identity, capability, data, and control-plane hardening priorities.
 
-Journal append/verification, incomplete-tail detection and repair, compaction, tamper detection, Python syntax, shell syntax, and ZIP integrity were tested in the prior recovery pass. Native compilation and live two-node tests remain unverified.
+## Validation evidence
+
+- [Native CI workflow](https://github.com/ninjariggedai/AETHER-XI/actions/workflows/native-ci.yml)
+- [GitHub Pages deployment workflow](https://github.com/ninjariggedai/AETHER-XI/actions/workflows/pages.yml)
+
+A green CI result is a build/syntax signal, not a production-readiness claim.
