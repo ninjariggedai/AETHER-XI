@@ -44,7 +44,7 @@ When an established peer session is present and a frame has a non-empty payload,
 - DATA is encrypted on established peer sessions.
 - ACKs are currently sent to the peer from which the DATA frame was received; multi-hop end-to-end acknowledgement routing is not established by the current smoke test.
 - Broadcast DATA can produce multiple peer ACKs, each echoing the same message identifier.
-- The two-node test proves only the tested direct-peer path.
+- The current three-process integration test verifies one sender broadcasting to two directly connected peers. It does not establish multi-hop end-to-end acknowledgement routing.
 
 ## Required protocol work
 
