@@ -81,6 +81,23 @@ int main(void)
         if (sodium_memcmp(node.dht_buckets[bucket].contacts[i].node_id,
                           linked, sizeof(linked)) == 0) return 13;
 
+    /* Endpoint state must live in a private, owner-controlled directory.
+     * Reject permissive modes and directory symlinks on both load and store. */
+    if (chmod(dir, 0755) != 0) return 14;
+    if (aether_endpoint_load(&node) == 0) return 15;
+    if (aether_endpoint_store(&node, trusted, "192.0.2.10:4100") == 0) return 16;
+    if (chmod(dir, 0700) != 0) return 17;
+    char link_dir[512];
+    snprintf(link_dir, sizeof(link_dir), "%s-link", dir);
+    if (symlink(dir, link_dir) != 0) return 18;
+    char original_dir[256];
+    snprintf(original_dir, sizeof(original_dir), "%s", node.endpoint_dir);
+    snprintf(node.endpoint_dir, sizeof(node.endpoint_dir), "%s", link_dir);
+    if (aether_endpoint_load(&node) == 0) return 19;
+    if (aether_endpoint_store(&node, trusted, "192.0.2.10:4100") == 0) return 20;
+    snprintf(node.endpoint_dir, sizeof(node.endpoint_dir), "%s", original_dir);
+    unlink(link_dir);
+
     unlink(trusted_path);
     unlink(corrupt_path);
     unlink(linked_path);
