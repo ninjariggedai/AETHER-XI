@@ -298,9 +298,12 @@ static int aether_identity_save(const AetherIdentity *id, const char *path)
     if (rc == 0 && fsync(fd) != 0) rc = -1;
     int saved = errno;
     if (close(fd) != 0 && rc == 0) { rc = -1; saved = errno; }
-    if (rc == 0 && renameat(dfd, temp, dfd, base) != 0) {
+    /* linkat publishes atomically without replacing an identity created by
+     * another process during first-run initialization. */
+    if (rc == 0 && linkat(dfd, temp, dfd, base, 0) != 0) {
         rc = -1; saved = errno;
     }
+    if (unlinkat(dfd, temp, 0) != 0 && rc == 0) { rc = -1; saved = errno; }
     if (rc == 0 && fsync(dfd) != 0) { rc = -1; saved = errno; }
     if (rc != 0) (void)unlinkat(dfd, temp, 0);
     if (close(dfd) != 0 && rc == 0) { rc = -1; saved = errno; }
