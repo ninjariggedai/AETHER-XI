@@ -336,7 +336,38 @@ def retry_after_sender_restart(binary: str) -> None:
                 proxy.close()
 
 
+def reject_corrupt_journal_records(binary: str) -> None:
+    with tempfile.TemporaryDirectory(prefix="aether-corrupt-journal-") as workdir:
+        port = free_port()
+        first = Node(binary, port, workdir)
+        try:
+            if not first.wait_for("AETHER", 5):
+                raise SystemExit("Corruption-test node failed to start:\\n" + first.snapshot())
+        finally:
+            first.close()
+
+        journal_dir = Path(workdir) / ".aether" / f"deliveries-{port}"
+        journal_dir.mkdir(parents=True, exist_ok=True)
+        (journal_dir / "truncated.pending").write_bytes(b"AXDJ\\x01")
+        (journal_dir / "bad-checksum.pending").write_bytes(
+            b"not a valid AETHER XI delivery journal record"
+        )
+
+        restarted = Node(binary, port, workdir)
+        try:
+            if not restarted.wait_for("AETHER", 5):
+                raise SystemExit("Node failed to start with corrupt journal files:\\n"
+                                 + restarted.snapshot())
+            if "[delivery] recovered" in restarted.snapshot():
+                raise SystemExit("Corrupt journal records were incorrectly recovered:\\n"
+                                 + restarted.snapshot())
+            print("PASS: truncated and malformed journal records were ignored safely at startup.")
+        finally:
+            restarted.close()
+
+
 if __name__ == "__main__":
     main()
     retry_after_lost_ack(str(Path("aether_xi").resolve()))
     retry_after_sender_restart(str(Path("aether_xi").resolve()))
+    reject_corrupt_journal_records(str(Path("aether_xi").resolve()))
