@@ -1271,6 +1271,28 @@ static int aether_journal_path(AetherNode *n, const AetherMessageID *id,
     return used > 0 && (size_t)used < out_len ? 0 : -1;
 }
 
+#ifdef AETHER_JOURNAL_TESTING
+enum {
+    AETHER_JOURNAL_FAIL_TEMP_OPEN = 1,
+    AETHER_JOURNAL_FAIL_RECORD_WRITE,
+    AETHER_JOURNAL_FAIL_PAYLOAD_WRITE,
+    AETHER_JOURNAL_FAIL_FILE_SYNC,
+    AETHER_JOURNAL_FAIL_FILE_CLOSE,
+    AETHER_JOURNAL_FAIL_RENAME,
+    AETHER_JOURNAL_FAIL_DIR_OPEN,
+    AETHER_JOURNAL_FAIL_DIR_SYNC,
+    AETHER_JOURNAL_FAIL_DIR_CLOSE
+};
+static int aether_journal_test_fail_stage;
+static bool aether_journal_test_should_fail(int stage)
+{
+    if (aether_journal_test_fail_stage != stage) return false;
+    aether_journal_test_fail_stage = 0;
+    errno = EIO;
+    return true;
+}
+#endif
+
 static int aether_journal_store(AetherNode *n, const AetherPendingDelivery *p)
 {
     char path[512], temp[560];
@@ -1300,13 +1322,33 @@ static int aether_journal_store(AetherNode *n, const AetherPendingDelivery *p)
         errno = ENAMETOOLONG;
         return -1;
     }
+#ifdef AETHER_JOURNAL_TESTING
+    if (aether_journal_test_should_fail(AETHER_JOURNAL_FAIL_TEMP_OPEN)) return -1;
+#endif
     int fd = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
     if (fd < 0) return -1;
-    int ok = aether_write_all_fd(fd, (const uint8_t *)&rec, sizeof(rec)) == 0 &&
-             aether_write_all_fd(fd, p->payload, p->payload_len) == 0 &&
-             fsync(fd) == 0;
+    int ok = 1;
+#ifdef AETHER_JOURNAL_TESTING
+    if (aether_journal_test_should_fail(AETHER_JOURNAL_FAIL_RECORD_WRITE)) ok = 0;
+#endif
+    if (ok && aether_write_all_fd(fd, (const uint8_t *)&rec, sizeof(rec)) != 0) ok = 0;
+#ifdef AETHER_JOURNAL_TESTING
+    if (ok && aether_journal_test_should_fail(AETHER_JOURNAL_FAIL_PAYLOAD_WRITE)) ok = 0;
+#endif
+    if (ok && aether_write_all_fd(fd, p->payload, p->payload_len) != 0) ok = 0;
+#ifdef AETHER_JOURNAL_TESTING
+    if (ok && aether_journal_test_should_fail(AETHER_JOURNAL_FAIL_FILE_SYNC)) ok = 0;
+#endif
+    if (ok && fsync(fd) != 0) ok = 0;
     int saved = ok ? 0 : errno;
-    if (close(fd) != 0 && ok) {
+    int close_rc = close(fd);
+#ifdef AETHER_JOURNAL_TESTING
+    if (aether_journal_test_should_fail(AETHER_JOURNAL_FAIL_FILE_CLOSE)) {
+        close_rc = -1;
+        errno = EIO;
+    }
+#endif
+    if (close_rc != 0 && ok) {
         ok = 0;
         saved = errno;
     }
@@ -1315,6 +1357,14 @@ static int aether_journal_store(AetherNode *n, const AetherPendingDelivery *p)
         errno = saved ? saved : EIO;
         return -1;
     }
+#ifdef AETHER_JOURNAL_TESTING
+    if (aether_journal_test_should_fail(AETHER_JOURNAL_FAIL_RENAME)) {
+        saved = errno;
+        unlink(temp);
+        errno = saved;
+        return -1;
+    }
+#endif
     if (rename(temp, path) != 0) {
         saved = errno;
         unlink(temp);
@@ -1326,12 +1376,26 @@ static int aether_journal_store(AetherNode *n, const AetherPendingDelivery *p)
      * must also be synced before this function can claim durable commit.
      * A failure here is post-rename: the new record may be visible now, but
      * its survival across power loss is uncertain, so report failure. */
+#ifdef AETHER_JOURNAL_TESTING
+    if (aether_journal_test_should_fail(AETHER_JOURNAL_FAIL_DIR_OPEN)) return -1;
+#endif
     int dfd = open(n->delivery_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dfd < 0)
         return -1;
+#ifdef AETHER_JOURNAL_TESTING
+    int sync_rc = aether_journal_test_should_fail(AETHER_JOURNAL_FAIL_DIR_SYNC) ? -1 : fsync(dfd);
+#else
     int sync_rc = fsync(dfd);
+#endif
     saved = errno;
-    if (close(dfd) != 0 && sync_rc == 0) {
+    int dir_close_rc = close(dfd);
+#ifdef AETHER_JOURNAL_TESTING
+    if (aether_journal_test_should_fail(AETHER_JOURNAL_FAIL_DIR_CLOSE)) {
+        dir_close_rc = -1;
+        errno = EIO;
+    }
+#endif
+    if (dir_close_rc != 0 && sync_rc == 0) {
         sync_rc = -1;
         saved = errno;
     }
