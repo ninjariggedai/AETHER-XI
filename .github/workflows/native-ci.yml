@@ -39,6 +39,11 @@ jobs:
           cc -O1 -g -std=c11 -Wall -Wextra -pthread tests/seen_scope_test.c -o /tmp/aether-seen-test $(pkg-config --cflags --libs libsodium) -pthread
           /tmp/aether-seen-test
 
+      - name: Test delivery journal symlink rejection
+        run: |
+          cc -O1 -g -std=c11 -Wall -Wextra -pthread tests/journal_symlink_test.c -o /tmp/aether-journal-test $(pkg-config --cflags --libs libsodium) -pthread
+          /tmp/aether-journal-test
+
       - name: Run decoder randomized smoke test under ASan and UBSan
         run: |
           cc -O1 -g -std=c11 -Wall -Wextra -fsanitize=address,undefined -fno-omit-frame-pointer tests/protocol_decode_fuzz_smoke.c -o /tmp/aether-decoder-fuzz-smoke $(pkg-config --cflags --libs libsodium) -pthread
