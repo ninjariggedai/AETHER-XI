@@ -1425,6 +1425,9 @@ static int aether_journal_store(AetherNode *n, const AetherPendingDelivery *p)
     /* Pin the private journal directory once, then perform every operation
      * relative to that descriptor. This prevents path replacement between
      * temp creation, rename, and directory sync. */
+#ifdef AETHER_JOURNAL_TESTING
+    if (aether_journal_test_should_fail(AETHER_JOURNAL_FAIL_DIR_OPEN)) return -1;
+#endif
     int dfd = aether_open_private_dir(n->delivery_dir);
     if (dfd < 0) return -1;
 
