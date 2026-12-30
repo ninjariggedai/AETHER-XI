@@ -840,8 +840,6 @@ static int aether_endpoint_load(AetherNode *n)
     if (aether_endpoint_dir_validate(n->endpoint_dir) != 0) return -1;
     DIR *dir = opendir(n->endpoint_dir);
     if (!dir) return errno == ENOENT ? 0 : -1;
-    aether_journal_cleanup_temps(dir);
-    rewinddir(dir);
     struct dirent *ent;
     size_t scanned = 0;
     size_t loaded = 0;
@@ -1465,6 +1463,8 @@ static int aether_journal_load(AetherNode *n)
 {
     DIR *dir = opendir(n->delivery_dir);
     if (!dir) return errno == ENOENT ? 0 : -1;
+    aether_journal_cleanup_temps(dir);
+    rewinddir(dir);
     struct dirent *ent;
     while ((ent = readdir(dir)) != NULL) {
         if (!strstr(ent->d_name, ".pending") || strstr(ent->d_name, ".pending.tmp-")) continue;
