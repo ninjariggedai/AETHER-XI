@@ -114,9 +114,9 @@ Still required before stronger delivery claims:
 1. **Implemented:** bounded pending-delivery records with owned payload copies and admission limits.
 2. **Implemented:** receiver deduplication keyed by authenticated sender identity plus message ID.
 3. **Implemented:** partial-frame failure poisons and closes the affected stream.
-4. **Implemented with remaining limits:** local write-ahead journal and startup recovery, authenticated endpoint book, and bounded identity-pinned automatic reconnect. Journal v2 persists delivery creation/expiry and retry scheduling metadata; reconnect cooldowns remain in-memory, and retry metadata has a crash window between network write and journal replacement.
+4. **Implemented with remaining limits:** local write-ahead journal and startup recovery, authenticated endpoint book, and bounded identity-pinned automatic reconnect. Journal v2 persists delivery creation/expiry and retry scheduling metadata; reconnect cooldowns remain in-memory. Retry reservations are committed before retransmission, with conservative attempt consumption on crashes after reservation.
 5. **Implemented, bounded:** monotonic retry scheduling over an already-established session for the exact authenticated destination identity. Retries reuse the logical message ID and re-encrypt on the current session. Retry budget is reserved and journaled before socket transmission; a crash after reservation may consume an attempt that was never sent, but cannot replay an uncounted attempt after a crash.
 6. **Implemented:** multi-process tests for lost ACK and sender restart recovery; receiver inbox persistence has a focused restart/corruption test. Full receiver-process crash injection around every fsync/rename boundary remains.
-7. **Not implemented:** routed receipts and guaranteed eventual delivery. Retry/expiry metadata is persisted in journal v2, with the crash window and compatibility limits described above.
+7. **Not implemented:** routed receipts and guaranteed eventual delivery. Retry/expiry metadata is persisted in journal v2; reserved attempts survive restart, while legacy v1 records still receive a bounded recovery window because they lack persisted clock metadata.
 
 No UI should display "delivered" for a queued, transmitted, or merely ACK-pending record. Expose distinct states and their evidence.
