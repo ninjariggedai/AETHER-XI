@@ -16,7 +16,7 @@ CI compiles the C source against libsodium, checks Python/shell/browser-JavaScri
 
 ### 1. Transport and protocol
 - Define a versioned, length-bounded wire format with explicit message type, protocol version, sender identity, message identifier, sequence/epoch, and payload length.
-- Correlate acknowledgements with message identifiers. Reject duplicate, stale, malformed, oversized, or unauthenticated frames before expensive processing.
+- DATA/ACK frames now preserve a 128-bit delivery identifier in bytes 16–31 of the `causal_root` field; ACKs echo that identifier, and duplicate DATA can trigger another ACK. The current sender logs the identifier but does not yet maintain an outstanding-delivery table, retry timer, or end-to-end receipt state. See [the current wire notes](protocol.md). Reject stale, malformed, oversized, or unauthenticated frames before expensive processing.
 - Specify delivery semantics (best effort, acknowledged, or durable) per message class. Do not imply reliable delivery where it is not implemented.
 - Expand the current two-node smoke test into protocol conformance tests; add packet loss, duplicate/replay, malformed-frame, reconnect, and multi-node topology tests; add fuzzing.
 
@@ -44,7 +44,7 @@ CI compiles the C source against libsodium, checks Python/shell/browser-JavaScri
 ## Delivery sequence
 
 1. Reproducible builds and baseline tests.
-2. Protocol specification and message/ACK correctness.
+2. Versioned protocol specification, message-ID-correlated ACKs, and delivery-state tracking/retries.
 3. Expand multi-node integration, fault injection, replay/duplicate tests, and fuzzing.
 4. Identity lifecycle, trust policy, and capability authorization.
 5. Authenticated control API and structured event model.
