@@ -10,7 +10,7 @@ The C node currently contains native networking, peer discovery, routing and DHT
 
 The Python bridge starts a native node process and exposes a loopback HTTP interface for status, peers, routes, logs, and commands. It is a development bridge with bounded command bodies, a same-origin check when an Origin header is present, and serialized CLI command windows. It still has no user authentication or robust CSRF token, and command output attribution remains timing-based rather than request-correlated.
 
-CI compiles the C source against libsodium, checks Python/shell/browser-JavaScript syntax, exercises native startup and clean shutdown, and runs a two-process smoke test that establishes authenticated sessions, delivers encrypted DATA, and observes an ACK. This does not establish full protocol correctness, interoperability beyond the tested scenario, or security.
+CI compiles the C source against libsodium, checks Python/shell/browser-JavaScript syntax, exercises native startup and clean shutdown, and runs a three-process test that authenticates one sender with two peers, delivers encrypted broadcast DATA to both, and checks both ACKs echo the same delivery identifier. This does not establish full protocol correctness, interoperability beyond the tested scenario, or security.
 
 ## Architectural direction
 
@@ -18,7 +18,7 @@ CI compiles the C source against libsodium, checks Python/shell/browser-JavaScri
 - Define a versioned, length-bounded wire format with explicit message type, protocol version, sender identity, message identifier, sequence/epoch, and payload length.
 - DATA/ACK frames now preserve a 128-bit delivery identifier in bytes 16–31 of the `causal_root` field; ACKs echo that identifier, and duplicate DATA can trigger another ACK. The current sender logs the identifier but does not yet maintain an outstanding-delivery table, retry timer, or end-to-end receipt state. See [the current wire notes](protocol.md). Reject stale, malformed, oversized, or unauthenticated frames before expensive processing.
 - Specify delivery semantics (best effort, acknowledged, or durable) per message class. Do not imply reliable delivery where it is not implemented.
-- Expand the current two-node smoke test into protocol conformance tests; add packet loss, duplicate/replay, malformed-frame, reconnect, and multi-node topology tests; add fuzzing.
+- Expand the current three-node broadcast test into protocol conformance tests; add packet loss, duplicate/replay, malformed-frame, reconnect, and multi-node topology tests; add fuzzing.
 
 ### 2. Identity and trust
 - Separate cryptographic identity from authorization. A valid signature proves key possession, not that a peer is trusted or an action is permitted.
