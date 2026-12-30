@@ -463,6 +463,7 @@ typedef struct {
 typedef struct {
     uint8_t node_id[AETHER_NODE_ID_SIZE];
     char address[160];      /* "host:port", same format as AetherPeer.address */
+    bool authenticated_endpoint; /* set only after the peer proves its identity */
     uint64_t last_seen_ms;
 } AetherDHTContact;
 
@@ -717,7 +718,7 @@ static int aether_dht_distance_cmp(const uint8_t id_a[AETHER_NODE_ID_SIZE],
 }
 
 static void aether_dht_insert(AetherNode *n, const uint8_t node_id[AETHER_NODE_ID_SIZE],
-                               const char *address)
+                               const char *address, bool authenticated_endpoint)
 {
     if (sodium_memcmp(node_id, n->identity.public_key, AETHER_NODE_ID_SIZE) == 0)
         return; /* never store ourselves */
@@ -728,8 +729,15 @@ static void aether_dht_insert(AetherNode *n, const uint8_t node_id[AETHER_NODE_I
 
     for (size_t i = 0; i < b->count; i++) {
         if (sodium_memcmp(b->contacts[i].node_id, node_id, AETHER_NODE_ID_SIZE) == 0) {
-            if (address && address[0])
+            /* Unauthenticated DHT gossip may refresh discovery metadata,
+             * but must never overwrite an endpoint learned from a peer that
+             * completed the identity-signature handshake. */
+            if (address && address[0] &&
+                (authenticated_endpoint || !b->contacts[i].authenticated_endpoint)) {
                 snprintf(b->contacts[i].address, sizeof(b->contacts[i].address), "%s", address);
+                if (authenticated_endpoint)
+                    b->contacts[i].authenticated_endpoint = true;
+            }
             b->contacts[i].last_seen_ms = now;
             return;
         }
@@ -752,6 +760,7 @@ static void aether_dht_insert(AetherNode *n, const uint8_t node_id[AETHER_NODE_I
     }
     memcpy(c->node_id, node_id, AETHER_NODE_ID_SIZE);
     snprintf(c->address, sizeof(c->address), "%s", address ? address : "");
+    c->authenticated_endpoint = authenticated_endpoint;
     c->last_seen_ms = now;
 }
 
@@ -1951,7 +1960,7 @@ static void aether_handle_frame(AetherNode *n, AetherPeer *p,
             return;
         p->state = PEER_ESTABLISHED;
         if (p->advertised_address[0])
-            aether_dht_insert(n, p->node_id, p->advertised_address);
+            aether_dht_insert(n, p->node_id, p->advertised_address, true);
 
         char id[17];
         aether_hex(p->node_id, 8, id, sizeof(id));
@@ -2097,7 +2106,7 @@ static void aether_handle_frame(AetherNode *n, AetherPeer *p,
             memcpy(address, plain + off, alen);
             address[alen] = '\0';
             off += alen;
-            aether_dht_insert(n, node_id, address);
+            aether_dht_insert(n, node_id, address, false);
         }
         free(decrypted);
         return;
