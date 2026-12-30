@@ -2138,7 +2138,13 @@ static void aether_maintenance(AetherNode *n)
                     break;
                 }
             }
-            pending->next_retry_ms = now + AETHER_DELIVERY_RETRY_BASE_MS;
+            uint64_t delay = AETHER_DELIVERY_RETRY_BASE_MS;
+            if (pending->retries > 0) {
+                unsigned shift = pending->retries > 4 ? 4 : pending->retries;
+                delay <<= shift;
+            }
+            if (delay > 16000ULL) delay = 16000ULL;
+            pending->next_retry_ms = now + delay;
         }
     }
 
@@ -2415,7 +2421,7 @@ static void aether_command(AetherNode *n, char *line)
                n->frames_rx, n->frames_tx, n->frames_forwarded, n->frames_dropped);
         printf("bytes-rx=%" PRIu64 " bytes-tx=%" PRIu64 "\n", n->bytes_rx, n->bytes_tx);
         printf("delivery-pending=%zu pending-bytes=%zu retried=%" PRIu64
-               " acked=%" PRIu64 " expired=%" PRIu64 " unmatched-acks=%" PRIu64 "\\n",
+               " acked=%" PRIu64 " expired=%" PRIu64 " unmatched-acks=%" PRIu64 "\n",
                n->pending_delivery_count, n->pending_delivery_bytes, n->deliveries_retried,
                n->deliveries_acked, n->deliveries_expired, n->deliveries_unmatched_acks);
     } else if (strcmp(cmd, "quit") == 0 || strcmp(cmd, "exit") == 0) {
