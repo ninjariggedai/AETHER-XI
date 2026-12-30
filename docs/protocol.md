@@ -33,7 +33,9 @@ For `AETHER_DATA` and `AETHER_ACK`, bytes 16–31 of the 32-byte `causal_root` f
 - The sender prints the identifier on send and ACK receipt, allowing the current two-node integration test to assert an exact match.
 - A duplicate DATA frame with the same identifier is dropped from application delivery but causes another ACK when ACK was requested. This permits a future retry implementation to recover from a lost ACK without delivering the same payload twice within the receiver's current seen-ID window.
 
-**Important limitations:** the current sender does not retain pending messages, match ACKs against an outstanding-delivery table, retry on timeout, or expose a durable delivered state. ACK receipt is currently observable logging, not a complete reliable-delivery service. The identifier cache is in-memory and bounded; it is not durable across process restarts. The first half of `causal_root` is a 16-byte history-root prefix for these frames, not the full 32-byte root.
+**Current sender-side tracking:** the sender now records each locally-originated ACK-requested DATA transmission in a bounded in-memory pending table, keyed by the 128-bit message identifier and the directly connected peer identity. An ACK clears only the matching peer/message record; unrelated or unsolicited ACKs are counted as unmatched. Pending entries expire after 60 seconds and are surfaced in `stats` as pending, acknowledged, expired, and unmatched counts. The three-node test verifies both broadcast ACKs match their respective peer-scoped records.
+
+**Important limitations:** pending records do not retain payloads, perform retries, survive process restarts, or establish durable application delivery. Expiry is a timeout observation, not proof of remote failure. ACK receipt is a direct-peer acknowledgement, not a complete end-to-end reliable-delivery service. The identifier cache is in-memory and bounded; it is not durable across process restarts. The first half of `causal_root` is a 16-byte history-root prefix for these frames, not the full 32-byte root.
 
 ## Encryption
 
