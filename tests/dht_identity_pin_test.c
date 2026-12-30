@@ -22,6 +22,20 @@ int main(void)
     if (aether_peer_identity_matches_expected(&peer, actual))
         return 3; /* wrong identity at the advertised endpoint must fail */
 
+    /* Exercise the real HELLO handler: mismatch must poison/close the stream
+     * before it records the identity or derives a session. */
+    AetherNode node;
+    memset(&node, 0, sizeof(node));
+    AetherHelloPayload hello;
+    memset(&hello, 0, sizeof(hello));
+    memcpy(hello.node_id, actual, sizeof(actual));
+    AetherFrame frame;
+    aether_frame_init(&frame, AETHER_HELLO_REPLY);
+    frame.payload_len = sizeof(hello);
+    aether_handle_frame(&node, &peer, &frame, (const uint8_t *)&hello);
+    if (!peer.send_failed || peer.identified)
+        return 5;
+
     peer.has_expected_node_id = false;
     if (!aether_peer_identity_matches_expected(&peer, actual))
         return 4; /* operator-entered bootstrap has no pre-pinned identity */
