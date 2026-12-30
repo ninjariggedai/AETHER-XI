@@ -29,3 +29,16 @@ jobs:
 
       - name: Check launcher syntax
         run: bash -n run.sh
+
+      - name: Check inline browser JavaScript syntax
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          html = Path("docs/index.html").read_text(encoding="utf-8")
+          scripts = re.findall(r"<script\\b[^>]*>(.*?)</script>", html, flags=re.I | re.S)
+          if not scripts:
+              raise SystemExit("No inline scripts found")
+          Path("/tmp/aether-inline.js").write_text("\\n;\\n".join(scripts), encoding="utf-8")
+          PY
+          node --check /tmp/aether-inline.js
