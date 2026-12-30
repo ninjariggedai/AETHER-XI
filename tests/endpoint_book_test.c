@@ -120,7 +120,7 @@ int main(void)
     snprintf(original_dir, sizeof(original_dir), "%s", node.endpoint_dir);
     snprintf(node.endpoint_dir, sizeof(node.endpoint_dir), "%s", link_dir);
     if (aether_endpoint_load(&node) == 0) return 19;
-    if (aether_endpoint_store(&node, trusted, "192.0.2.10:4100") == 0) return 20;
+    if (aether_endpoint_store(&node, trusted, "192.0.2.10:4100", 0, 0) == 0) return 20;
     snprintf(node.endpoint_dir, sizeof(node.endpoint_dir), "%s", original_dir);
     unlink(link_dir);
 
