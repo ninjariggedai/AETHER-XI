@@ -67,7 +67,7 @@ cc -O2 -std=c11 -Wall -Wextra -pthread src/aether_xi_control.c -o aether_xi $(pk
 
 ## Security boundary
 
-The Python bridge binds to loopback and applies a bounded command body and an Origin check when the header is present. It still has no user authentication or robust CSRF token, and its CLI output attribution is timing-based rather than request-correlated. Do not expose it publicly or forward port 8787.
+The Python bridge binds to loopback, requires an exact loopback Origin/Host pair for browser writes, rejects non-JSON writes, and bounds command bodies. These checks mitigate browser CSRF and DNS-rebinding risks; they do not authenticate other local processes. The bridge still has no user authentication or request-correlated CLI responses, so output attribution remains timing-based. Do not expose it publicly or forward port 8787.
 
 See [the architecture direction](docs/architecture.md) for protocol, identity, capability, data, and control-plane hardening priorities.
 
