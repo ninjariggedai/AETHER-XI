@@ -47,6 +47,10 @@
 #define AETHER_MAX_SEEN             65536
 #define AETHER_MAX_PENDING_DELIVERIES 4096
 #define AETHER_DELIVERY_TIMEOUT_MS  60000ULL
+#define AETHER_DELIVERY_RETRY_BASE_MS 1000ULL
+#define AETHER_DELIVERY_MAX_RETRIES 5
+#define AETHER_DELIVERY_MAX_PAYLOAD (64u * 1024u)
+#define AETHER_DELIVERY_MAX_BYTES (16u * 1024u * 1024u)
 #define AETHER_MAX_AGENTS           256
 #define AETHER_MAX_FRAME            (2u * 1024u * 1024u)
 #define AETHER_MAX_PAYLOAD          (AETHER_MAX_FRAME - 256u)
@@ -297,6 +301,11 @@ typedef struct {
     AetherMessageID id;
     uint8_t peer_id[AETHER_NODE_ID_SIZE];
     uint64_t created_ms;
+    uint64_t next_retry_ms;
+    uint8_t retries;
+    AetherFrame frame;
+    uint8_t *payload;
+    size_t payload_len;
     bool used;
 } AetherPendingDelivery;
 
@@ -490,6 +499,8 @@ typedef struct {
 
     AetherPendingDelivery pending_deliveries[AETHER_MAX_PENDING_DELIVERIES];
     size_t pending_delivery_count;
+    size_t pending_delivery_bytes;
+    uint64_t deliveries_retried;
     uint64_t deliveries_acked;
     uint64_t deliveries_expired;
     uint64_t deliveries_unmatched_acks;
@@ -890,6 +901,13 @@ static bool aether_pending_ack(AetherNode *n, const AetherMessageID *id,
             sodium_memcmp(pending->peer_id, peer_id, AETHER_NODE_ID_SIZE) == 0) {
             pending->used = false;
             n->pending_delivery_count--;
+            if (pending->payload) {
+                sodium_memzero(pending->payload, pending->payload_len);
+                free(pending->payload);
+                n->pending_delivery_bytes -= pending->payload_len;
+                pending->payload = NULL;
+                pending->payload_len = 0;
+            }
             n->deliveries_acked++;
             return true;
         }
@@ -1225,10 +1243,34 @@ static int aether_peer_send_frame(AetherNode *n, AetherPeer *p,
                 AetherPendingDelivery *pending = &n->pending_deliveries[slot];
                 if (!pending->used)
                     n->pending_delivery_count++;
-                pending->id = id;
-                memcpy(pending->peer_id, p->node_id, AETHER_NODE_ID_SIZE);
-                pending->created_ms = aether_now_ms();
-                pending->used = true;
+                if (!pending->used) {
+                    if (plain_len <= AETHER_DELIVERY_MAX_PAYLOAD &&
+                        n->pending_delivery_bytes + plain_len <= AETHER_DELIVERY_MAX_BYTES) {
+                        pending->payload = malloc(plain_len ? plain_len : 1);
+                        if (pending->payload) {
+                            if (plain_len) memcpy(pending->payload, payload, plain_len);
+                            pending->payload_len = plain_len;
+                            pending->frame = *f;
+                            pending->created_ms = aether_now_ms();
+                            pending->next_retry_ms = pending->created_ms + AETHER_DELIVERY_RETRY_BASE_MS;
+                            pending->retries = 0;
+                            pending->id = id;
+                            memcpy(pending->peer_id, p->node_id, AETHER_NODE_ID_SIZE);
+                            pending->used = true;
+                            n->pending_delivery_bytes += plain_len;
+                        } else {
+                            fprintf(stderr, "[delivery] retry queue allocation failed; no retries for this message\n");
+                        }
+                    } else {
+                        fprintf(stderr, "[delivery] retry queue capacity exceeded; no retries for this message\n");
+                    }
+                } else {
+                    pending->retries++;
+                    uint64_t delay = AETHER_DELIVERY_RETRY_BASE_MS << pending->retries;
+                    if (delay > 16000ULL) delay = 16000ULL;
+                    pending->next_retry_ms = aether_now_ms() + delay;
+                    n->deliveries_retried++;
+                }
             } else {
                 fprintf(stderr, "[delivery] pending table full; ACK correlation unavailable\n");
             }
@@ -2077,7 +2119,27 @@ static void aether_maintenance(AetherNode *n)
         if (pending->used && now - pending->created_ms >= AETHER_DELIVERY_TIMEOUT_MS) {
             pending->used = false;
             n->pending_delivery_count--;
+            if (pending->payload) {
+                sodium_memzero(pending->payload, pending->payload_len);
+                free(pending->payload);
+                n->pending_delivery_bytes -= pending->payload_len;
+                pending->payload = NULL;
+                pending->payload_len = 0;
+            }
             n->deliveries_expired++;
+            continue;
+        }
+        if (pending->used && pending->retries < AETHER_DELIVERY_MAX_RETRIES &&
+            now >= pending->next_retry_ms) {
+            for (size_t j = 0; j < n->peer_count; j++) {
+                AetherPeer *peer = &n->peers[j];
+                if (peer->state == PEER_ESTABLISHED && peer->identified &&
+                    sodium_memcmp(peer->node_id, pending->peer_id, AETHER_NODE_ID_SIZE) == 0) {
+                    (void)aether_peer_send_frame(n, peer, &pending->frame, pending->payload);
+                    break;
+                }
+            }
+            pending->next_retry_ms = now + AETHER_DELIVERY_RETRY_BASE_MS;
         }
     }
 
@@ -2563,6 +2625,15 @@ int main(int argc, char **argv)
     }
     while (node.peer_count)
         aether_node_remove_peer(&node, node.peer_count - 1);
+
+    for (size_t i = 0; i < AETHER_MAX_PENDING_DELIVERIES; i++) {
+        AetherPendingDelivery *pending = &node.pending_deliveries[i];
+        if (pending->payload) {
+            sodium_memzero(pending->payload, pending->payload_len);
+            free(pending->payload);
+            pending->payload = NULL;
+        }
+    }
 
     for (size_t i = 0; i < node.object_count; i++) {
         if (node.objects[i].data) {
