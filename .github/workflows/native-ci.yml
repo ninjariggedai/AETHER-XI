@@ -44,6 +44,11 @@ jobs:
           cc -O1 -g -std=c11 -Wall -Wextra -pthread tests/journal_write_failure_test.c -o /tmp/aether-journal-write-test $(pkg-config --cflags --libs libsodium) -pthread
           /tmp/aether-journal-write-test
 
+      - name: Test durable receiver inbox restart and corruption handling
+        run: |
+          cc -O1 -g -std=c11 -Wall -Wextra -pthread tests/inbox_durable_test.c -o /tmp/aether-inbox-test $(pkg-config --cflags --libs libsodium) -pthread
+          /tmp/aether-inbox-test
+
       - name: Test delivery journal symlink rejection
         run: |
           cc -O1 -g -std=c11 -Wall -Wextra -pthread tests/journal_symlink_test.c -o /tmp/aether-journal-test $(pkg-config --cflags --libs libsodium) -pthread
