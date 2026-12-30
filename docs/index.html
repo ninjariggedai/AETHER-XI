@@ -58,12 +58,28 @@
  if(!ctx) return;
  const reduce=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
  let w=0,h=0,dpr=1,raf=0,frame=0,px=0,py=0,visible=true;
- const points=Array.from({length:92},(_,i)=>{
-  const a=i*2.3999632297, r=Math.sqrt((i+.5)/92);
-  return {a,r,z:Math.sin(i*12.9898)*.5+.5,phase:i*1.71,size:.7+(i%4)*.32};
+ const nodes=Array.from({length:156},(_,i)=>{
+  const shell=i<92?1:i<132?0.76:1.18;
+  const k=i<92?i:i<132?i-92:i-132;
+  const count=i<92?92:i<132?40:24;
+  const y=1-2*(k+.5)/count;
+  const radius=Math.sqrt(Math.max(0,1-y*y));
+  const a=k*2.3999632297+(i<92?0:i<132?.41:1.13);
+  return {x:Math.cos(a)*radius*shell,y:y*shell,z:Math.sin(a)*radius*shell,
+   phase:i*1.71,size:.65+(i%5)*.25,shell,accent:i%13===0};
  });
+ const edges=[];
+ for(let i=0;i<nodes.length;i++){
+  const near=[];
+  for(let j=0;j<nodes.length;j++){
+   if(i===j)continue;
+   const a=nodes[i],b=nodes[j],d=Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
+   if(d<.34)near.push({j,d});
+  }
+  near.sort((a,b)=>a.d-b.d).slice(0,3).forEach(v=>{if(i<v.j)edges.push([i,v.j,v.d]);});
+ }
  function resize(){
-  const b=host.getBoundingClientRect(); dpr=Math.min(devicePixelRatio||1,1.7);
+  const b=host.getBoundingClientRect();dpr=Math.min(devicePixelRatio||1,1.6);
   w=Math.max(1,b.width);h=Math.max(1,b.height);
   canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);
   ctx.setTransform(dpr,0,0,dpr,0,0);
@@ -72,34 +88,40 @@
   if(!visible)return;
   frame+=reduce?0:.006;
   ctx.clearRect(0,0,w,h);
-  const cx=w*.5+px*w*.025,cy=h*.5+py*h*.025;
-  const scale=Math.min(w,h)*.43;
-  const projected=points.map(p=>{
-   const spin=frame*(.22+p.z*.12),a=p.a+spin;
-   const x=Math.cos(a)*p.r*scale*1.18;
-   const y=Math.sin(a)*p.r*scale*.48;
-   const depth=(Math.sin(a*1.7+p.z*4)+1)*.5;
-   return {x:cx+x,y:cy+y,z:depth,r:p.size*(.55+depth*.75)};
+  const cx=w*.5+px*w*.035,cy=h*.5+py*h*.035;
+  const scale=Math.min(w,h)*.37;
+  const yaw=frame*.34+px*.28,pitch=.28+py*.2;
+  const cyaw=Math.cos(yaw),syaw=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
+  const projected=nodes.map((p,i)=>{
+   const x=p.x*cyaw-p.z*syaw,z0=p.x*syaw+p.z*cyaw;
+   const y=p.y*cp-z0*sp,z=y0(p.y,z0,cp,sp);
+   const perspective=3.7/(3.7-z);
+   return {x:cx+x*scale*perspective,y:cy+y*scale*perspective,z,
+    r:p.size*perspective*(.65+(z+1.2)*.22),alpha:.24+Math.max(0,Math.min(1,(z+1.2)/2.4))*.72,i};
   });
-  for(let i=0;i<projected.length;i++){
-   const a=projected[i];
-   for(let j=i+1;j<projected.length;j++){
-    const b=projected[j],dx=a.x-b.x,dy=a.y-b.y,dist=Math.hypot(dx,dy);
-    if(dist<Math.min(w,h)*.16){
-     ctx.strokeStyle='rgba(77,211,221,'+((1-dist/(Math.min(w,h)*.16))*.16)+')';
-     ctx.lineWidth=.65;ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();
-    }
+  const ordered=edges.map(e=>({a:projected[e[0]],b:projected[e[1]],d:e[2]})).sort((a,b)=>(a.a.z+a.b.z)-(b.a.z+b.b.z));
+  ordered.forEach((e,k)=>{
+   const depth=(e.a.alpha+e.b.alpha)*.5;
+   const pulse=(Math.sin(frame*2.1-k*.17)+1)*.5;
+   ctx.beginPath();ctx.moveTo(e.a.x,e.a.y);ctx.lineTo(e.b.x,e.b.y);
+   ctx.strokeStyle='rgba(72,220,226,'+(depth*.14)+')';ctx.lineWidth=.45+depth*.35;ctx.stroke();
+   if(pulse>.94){
+    const t=(frame*1.7+k*.071)%1;
+    const x=e.a.x+(e.b.x-e.a.x)*t,y=e.a.y+(e.b.y-e.a.y)*t;
+    ctx.beginPath();ctx.arc(x,y,1.15,0,Math.PI*2);
+    ctx.fillStyle='#c8fffb';ctx.shadowColor='#55f6ed';ctx.shadowBlur=8;ctx.fill();ctx.shadowBlur=0;
    }
-  }
-  projected.forEach((p,i)=>{
-   const pulse=.65+.35*Math.sin(frame*2+points[i].phase);
+  });
+  projected.sort((a,b)=>a.z-b.z).forEach(p=>{
+   const pulse=.82+.18*Math.sin(frame*2.3+nodes[p.i].phase);
    ctx.beginPath();ctx.arc(p.x,p.y,p.r*pulse,0,Math.PI*2);
-   ctx.fillStyle=i%11===0?'rgba(166,151,255,.9)':'rgba(105,238,232,'+(.28+p.z*.65)+')';
-   ctx.shadowColor='#39dce8';ctx.shadowBlur=5+p.z*8;ctx.fill();
+   ctx.fillStyle=nodes[p.i].accent?'rgba(177,157,255,'+p.alpha+')':'rgba(105,238,232,'+p.alpha+')';
+   ctx.shadowColor=nodes[p.i].accent?'#a99aff':'#39dce8';ctx.shadowBlur=3+p.alpha*9;ctx.fill();
   });
   ctx.shadowBlur=0;
   if(!reduce)raf=requestAnimationFrame(draw);
  }
+ function y0(y,z,cp,sp){return y*sp+z*cp;}
  const observer=new IntersectionObserver(entries=>{
   visible=entries[0].isIntersecting;
   if(visible&&!reduce&&!raf)raf=requestAnimationFrame(draw);
@@ -112,6 +134,5 @@
  host.addEventListener('pointerleave',()=>{px=0;py=0},{passive:true});
  new ResizeObserver(resize).observe(host);resize();draw();
  window.addEventListener('pagehide',()=>{if(raf)cancelAnimationFrame(raf);observer.disconnect()},{once:true});
-})();
 </script>
 </body></html>
