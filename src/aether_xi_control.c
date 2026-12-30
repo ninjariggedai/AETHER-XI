@@ -555,6 +555,7 @@ typedef struct {
 } AetherNode;
 
 static int aether_write_all_fd(int fd, const uint8_t *data, size_t len);
+static void aether_journal_cleanup_temps(DIR *dir);
 static void aether_dht_insert(AetherNode *n,
                               const uint8_t node_id[AETHER_NODE_ID_SIZE],
                               const char *address, bool authenticated_endpoint);
