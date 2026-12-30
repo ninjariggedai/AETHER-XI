@@ -99,3 +99,6 @@ jobs:
                   proc.stderr.close()
           print("Native node startup, identity initialization, command loop, and clean exit passed.")
           PY
+
+      - name: Test authenticated two-node encrypted delivery
+        run: python3 tests/two_node_smoke.py
