@@ -160,13 +160,11 @@
   vAccent=aAccent;vDepth=clamp((z+1.4)/2.8,0.12,1.0);
  }`;
  const fs=`#version 300 es
- precision highp float; in float vAccent;in float vDepth;out vec4 outColor;
+ precision highp float; in float vAccent;in float vDepth;uniform int uPointMode;out vec4 outColor;
  void main(){
-  vec2 q=gl_PointCoord-vec2(.5);float d=length(q);
-  float core=1.0-smoothstep(.12,.5,d);
-  float halo=(1.0-smoothstep(.08,.5,d))*.3;
   vec3 c=mix(vec3(.28,.91,.9),vec3(.68,.58,1.0),vAccent);
-  outColor=vec4(c,(core+halo)*vDepth);
+  if(uPointMode==1){vec2 q=gl_PointCoord-vec2(.5);float d=length(q);float core=1.0-smoothstep(.12,.5,d);float halo=(1.0-smoothstep(.08,.5,d))*.3;outColor=vec4(c,(core+halo)*vDepth);}
+  else{outColor=vec4(c,.11*vDepth);}
  }`;
  function shader(type,src){const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(s));return s;}
  let program;
@@ -186,7 +184,7 @@
  function buffer(data){const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(data),gl.STATIC_DRAW);return b;}
  const nodeData=nodes.flat(),nodeBuffer=buffer(nodeData),edgeBuffer=buffer(edges);
  const pos=gl.getAttribLocation(program,'aPosition'),size=gl.getAttribLocation(program,'aSize'),accent=gl.getAttribLocation(program,'aAccent');
- const timeLoc=gl.getUniformLocation(program,'uTime'),viewLoc=gl.getUniformLocation(program,'uView'),pointerLoc=gl.getUniformLocation(program,'uPointer');
+ const timeLoc=gl.getUniformLocation(program,'uTime'),viewLoc=gl.getUniformLocation(program,'uView'),pointerLoc=gl.getUniformLocation(program,'uPointer'),pointModeLoc=gl.getUniformLocation(program,'uPointMode');
  let w=1,h=1,dpr=1,raf=0,t=0,px=0,py=0,visible=true;
  const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
  function resize(){const b=host.getBoundingClientRect();dpr=Math.min(devicePixelRatio||1,1.5);w=Math.max(1,b.width);h=Math.max(1,b.height);canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);gl.viewport(0,0,canvas.width,canvas.height);}
@@ -196,10 +194,10 @@
   gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);
   gl.useProgram(program);gl.uniform1f(timeLoc,t);gl.uniform2f(viewLoc,w,h);gl.uniform2f(pointerLoc,px,py);
   attrib(nodeBuffer,pos,3,20,0);attrib(nodeBuffer,size,1,20,12);attrib(nodeBuffer,accent,1,20,16);
-  gl.drawArrays(gl.POINTS,0,nodes.length);
+  gl.uniform1i(pointModeLoc,1);gl.drawArrays(gl.POINTS,0,nodes.length);
   gl.disableVertexAttribArray(size);gl.disableVertexAttribArray(accent);
   attrib(edgeBuffer,pos,3,0,0);gl.vertexAttrib1f(size,.25);gl.vertexAttrib1f(accent,0);
-  gl.drawArrays(gl.LINES,0,edges.length/3);
+  gl.uniform1i(pointModeLoc,0);gl.drawArrays(gl.LINES,0,edges.length/3);
   if(!reduced)raf=requestAnimationFrame(draw);
  }
  const observer=new IntersectionObserver(es=>{visible=es[0].isIntersecting;if(visible&&!reduced&&!raf)raf=requestAnimationFrame(draw);if(!visible&&raf){cancelAnimationFrame(raf);raf=0;}});
