@@ -1043,33 +1043,34 @@ static int aether_peer_derive_session(AetherPeer *p, bool initiator)
 /* -------------------------------------------------------------------------- */
 
 static int aether_peer_send_frame(AetherNode *n, AetherPeer *p,
-                                  AetherFrame *f, const uint8_t *payload)
+                                  const AetherFrame *f, const uint8_t *payload)
 {
     uint8_t header[sizeof(AetherFrame)];
-    f->sequence = ++n->sequence;
+    AetherFrame wire = *f; /* per-peer wire mutations must not alter caller state */
+    wire.sequence = ++n->sequence;
     /*
      * DATA and ACK share a 128-bit delivery identifier in the second half of
      * causal_root. Preserve it end-to-end; the first half retains a compact
      * causal-history prefix. Other frame types keep the full history root.
      */
-    if (f->type == AETHER_DATA || f->type == AETHER_ACK) {
+    if (wire.type == AETHER_DATA || wire.type == AETHER_ACK) {
         uint8_t message_id[16];
-        memcpy(message_id, f->causal_root + 16, sizeof(message_id));
-        memcpy(f->causal_root, n->identity.history_root, 16);
-        memcpy(f->causal_root + 16, message_id, sizeof(message_id));
+        memcpy(message_id, wire.causal_root + 16, sizeof(message_id));
+        memcpy(wire.causal_root, n->identity.history_root, 16);
+        memcpy(wire.causal_root + 16, message_id, sizeof(message_id));
     } else {
-        memcpy(f->causal_root, n->identity.history_root, AETHER_HASH_SIZE);
+        memcpy(wire.causal_root, n->identity.history_root, AETHER_HASH_SIZE);
     }
 
-    uint32_t plain_len = f->payload_len; /* original, pre-encryption length */
+    uint32_t plain_len = wire.payload_len; /* original, pre-encryption length */
     bool should_encrypt = p->session.established && plain_len &&
-        f->type != AETHER_HELLO && f->type != AETHER_HELLO_REPLY &&
-        f->type != AETHER_AUTH && f->type != AETHER_AUTH_OK &&
-        f->type != AETHER_HYPER_HANDSHAKE;
+        wire.type != AETHER_HELLO && wire.type != AETHER_HELLO_REPLY &&
+        wire.type != AETHER_AUTH && wire.type != AETHER_AUTH_OK &&
+        wire.type != AETHER_HYPER_HANDSHAKE;
 
     if (should_encrypt) {
-        f->flags |= AETHER_FLAG_ENCRYPTED;
-        f->payload_len = plain_len + AETHER_AEAD_TAG_SIZE;
+        wire.flags |= AETHER_FLAG_ENCRYPTED;
+        wire.payload_len = plain_len + AETHER_AEAD_TAG_SIZE;
     }
 
     /* Encode the header exactly ONCE, already reflecting its final on-wire
@@ -1095,7 +1096,7 @@ static int aether_peer_send_frame(AetherNode *n, AetherPeer *p,
 
         uint8_t nonce[AETHER_NONCE_SIZE];
         memset(nonce, 0, sizeof(nonce));
-        uint64_t seq = aether_htonll(f->sequence);
+        uint64_t seq = aether_htonll(wire.sequence);
         memcpy(nonce, &seq, 8);
 
         unsigned long long clen = 0;
