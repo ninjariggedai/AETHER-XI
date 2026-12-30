@@ -9,25 +9,26 @@ A decentralized mesh-node prototype built around a native C transport, a local P
 
 The repository preserves the recovered AETHER XI source and documents the distinction between existing implementation and proposed architecture.
 
-The current GitHub Actions native workflow has successfully:
+The current GitHub Actions workflows have successfully:
 - Compiled the C node against libsodium on a GitHub Linux runner.
-- Checked Python bridge syntax.
-- Checked launcher shell syntax.
+- Checked Python bridge syntax, launcher syntax, and inline browser JavaScript syntax.
+- Started a native node, initialized its identity, exercised its CLI, and verified clean shutdown.
+- Started two native processes, verified their authenticated session establishment, sent an encrypted DATA payload, and observed an ACK.
 
-These checks establish a reproducible compile and basic syntax validity only. They do not establish runtime correctness, interoperability, production security, or successful live multi-node operation. Live integration, fault-injection, fuzz, and adversarial tests remain open.
+These are meaningful baseline and two-node smoke tests, not a security audit or production-readiness claim. Fault-injection, replay/duplicate testing, malformed-frame fuzzing, sustained-load testing, broader platform coverage, and independent review remain open.
 
 The recovered legacy HTML preview contains hard-coded demonstration peers, counters, identity text, and event entries. It is retained as source material but is not published as an operational dashboard. No synthetic network state should be presented as real.
 
 ## Structure
 
 - `src/aether_xi_control.c` — native C node source.
-- `src/aether_control.py` — Python control bridge and local event journal.
+- `src/aether_control.py` — Python loopback control bridge.
 - `src/aether_xi_web_preview.html` — recovered legacy preview; contains hard-coded demo data and is not an operational dashboard.
 - `docs/index.html` — static GitHub Pages project site.
 - `docs/architecture.md` — current implementation inventory and architecture direction.
 - `docs/identity.md` — visual identity and asset usage.
 - `docs/assets/aether-mark.svg` — scalable AETHER XI signature mark.
-- `.github/workflows/native-ci.yml` — native build and bridge checks.
+- `tests/two_node_smoke.py` — two-process authenticated encrypted-delivery smoke test.\n- `.github/workflows/native-ci.yml` — native build, startup, syntax, and two-node checks.
 - `.github/workflows/pages.yml` — Pages deployment workflow.
 
 ## GitHub Pages
@@ -36,7 +37,7 @@ Site URL: https://ninjariggedai.github.io/AETHER-XI/
 
 GitHub Pages serves static files only; it cannot run the native C node or Python bridge.
 
-## Native requirements
+## Run locally\n\nOn Debian/Ubuntu, install `build-essential`, `pkg-config`, `libsodium-dev`, and Python 3. Then run:\n\n```sh\n./run.sh [peer-host peer-port]...\n```\n\nThe launcher builds `aether_xi` if it is missing, starts the native node on `AETHER_NODE_PORT` (default `8765`), and serves the local control UI at `http://127.0.0.1:8787/`. Additional peer host/port pairs are passed to the native node. Keep the bridge on loopback; it is a development interface, not an internet-facing service.\n\n## Native requirements
 
 - Python 3.10+
 - C11 compiler and pthreads
