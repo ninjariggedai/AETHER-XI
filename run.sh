@@ -4,7 +4,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
 BINARY="$ROOT/aether_xi"
-if [[ ! -x "$BINARY" ]]; then
+if [[ "${AETHER_SKIP_BUILD:-0}" != "1" ]]; then
   command -v cc >/dev/null || { echo "A C11 compiler is required (cc)." >&2; exit 1; }
   command -v pkg-config >/dev/null || { echo "pkg-config is required." >&2; exit 1; }
   pkg-config --exists libsodium || { echo "libsodium development files are required." >&2; exit 1; }
