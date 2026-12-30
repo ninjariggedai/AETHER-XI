@@ -1303,12 +1303,42 @@ static int aether_journal_store(AetherNode *n, const AetherPendingDelivery *p)
     int fd = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
     if (fd < 0) return -1;
     int ok = aether_write_all_fd(fd, (const uint8_t *)&rec, sizeof(rec)) == 0 &&
-             aether_write_all_fd(fd, p->payload, p->payload_len) == 0 && fsync(fd) == 0;
-    int saved = errno;
-    close(fd);
-    if (!ok || rename(temp, path) != 0) { unlink(temp); errno = saved; return -1; }
-    int dfd = open(n->delivery_dir, O_RDONLY | O_DIRECTORY);
-    if (dfd >= 0) { (void)fsync(dfd); close(dfd); }
+             aether_write_all_fd(fd, p->payload, p->payload_len) == 0 &&
+             fsync(fd) == 0;
+    int saved = ok ? 0 : errno;
+    if (close(fd) != 0 && ok) {
+        ok = 0;
+        saved = errno;
+    }
+    if (!ok) {
+        unlink(temp);
+        errno = saved ? saved : EIO;
+        return -1;
+    }
+    if (rename(temp, path) != 0) {
+        saved = errno;
+        unlink(temp);
+        errno = saved;
+        return -1;
+    }
+
+    /* rename() only makes the new name visible. The containing directory
+     * must also be synced before this function can claim durable commit.
+     * A failure here is post-rename: the new record may be visible now, but
+     * its survival across power loss is uncertain, so report failure. */
+    int dfd = open(n->delivery_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dfd < 0)
+        return -1;
+    int sync_rc = fsync(dfd);
+    saved = errno;
+    if (close(dfd) != 0 && sync_rc == 0) {
+        sync_rc = -1;
+        saved = errno;
+    }
+    if (sync_rc != 0) {
+        errno = saved ? saved : EIO;
+        return -1;
+    }
     return 0;
 }
 
