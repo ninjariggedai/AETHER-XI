@@ -44,6 +44,29 @@ int main(void)
                             (uint32_t)(sizeof(payload) - 1)) != -1)
         return 8;
 
+    /* Inbox persistence must reject directories that are accessible to
+     * other users, rather than falling back to path-based writes. */
+    AetherMessageID other = {{0}};
+    other.bytes[0] = 0x43;
+    if (chmod(root, 0755) != 0) return 9;
+    errno = 0;
+    if (aether_inbox_commit(&restarted, sender, &other, payload,
+                            (uint32_t)(sizeof(payload) - 1)) != -1 || errno != EPERM)
+        return 10;
+    if (chmod(root, 0700) != 0) return 11;
+
+    char alias[PATH_MAX];
+    if (snprintf(alias, sizeof(alias), "%s-link", root) >= (int)sizeof(alias))
+        return 12;
+    if (symlink(root, alias) != 0) return 13;
+    snprintf(restarted.inbox_dir, sizeof(restarted.inbox_dir), "%s", alias);
+    errno = 0;
+    if (aether_inbox_commit(&restarted, sender, &other, payload,
+                            (uint32_t)(sizeof(payload) - 1)) != -1 ||
+        (errno != ELOOP && errno != ENOTDIR))
+        return 14;
+    unlink(alias);
+
     unlink(path);
     rmdir(root);
     puts("PASS: durable inbox survives receiver restart, suppresses duplicate IDs, and rejects corrupt records.");
