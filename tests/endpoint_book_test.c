@@ -92,6 +92,21 @@ int main(void)
     if (trusted_contact->dial_failures != 0 || trusted_contact->next_dial_wall_ms != 0)
         return 25;
 
+    /* A far-future persisted deadline is treated as a clock-rollback anomaly,
+     * not an instruction to suppress reconnects indefinitely. */
+    if (aether_endpoint_store(&node, trusted, "192.0.2.10:4100", 8,
+                              aether_wall_ms() + 600000ULL) != 0) return 29;
+    memset(node.dht_buckets, 0, sizeof(node.dht_buckets));
+    if (aether_endpoint_load(&node) != 0) return 30;
+    trusted_contact = NULL;
+    for (size_t i = 0; i < node.dht_buckets[trusted_bucket].count; i++)
+        if (sodium_memcmp(node.dht_buckets[trusted_bucket].contacts[i].node_id,
+                          trusted, sizeof(trusted)) == 0)
+            trusted_contact = &node.dht_buckets[trusted_bucket].contacts[i];
+    if (!trusted_contact || trusted_contact->dial_failures != 0 ||
+        trusted_contact->next_dial_wall_ms != 0 || trusted_contact->next_dial_ms != 0)
+        return 31;
+
     /* Legacy endpoint-book v1 records are accepted and rewritten as v2. */
     uint8_t legacy_id[AETHER_NODE_ID_SIZE] = {0};
     legacy_id[0] = 0x66;
