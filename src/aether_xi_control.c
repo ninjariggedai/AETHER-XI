@@ -573,16 +573,45 @@ static void aether_journal_cleanup_temps(DIR *dir);
 static void aether_dht_insert(AetherNode *n,
                               const uint8_t node_id[AETHER_NODE_ID_SIZE],
                               const char *address, bool authenticated_endpoint);
+/* Walk every path component with O_NOFOLLOW. Checking only the final
+ * directory with lstat() leaves ancestor symlinks and replacement races. */
+static int aether_open_private_dir(const char *path)
+{
+    if (!path || !path[0]) { errno = EINVAL; return -1; }
+    size_t len = strnlen(path, PATH_MAX);
+    if (len == 0 || len >= PATH_MAX) { errno = ENAMETOOLONG; return -1; }
+    char copy[PATH_MAX];
+    memcpy(copy, path, len + 1);
+    int fd = open(path[0] == '/' ? "/" : ".",
+                  O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    char *save = NULL;
+    for (char *part = strtok_r(copy, "/", &save); part;
+         part = strtok_r(NULL, "/", &save)) {
+        if (strcmp(part, ".") == 0) continue;
+        if (strcmp(part, "..") == 0) {
+            close(fd); errno = EPERM; return -1;
+        }
+        int next = openat(fd, part,
+                          O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+        if (next < 0) { int saved = errno; close(fd); errno = saved; return -1; }
+        close(fd);
+        fd = next;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode) ||
+        st.st_uid != geteuid() || (st.st_mode & 0077) != 0) {
+        int saved = errno ? errno : EPERM;
+        close(fd); errno = saved; return -1;
+    }
+    return fd;
+}
+
 static int aether_endpoint_dir_validate(const char *path)
 {
-    struct stat st;
-    if (!path || !path[0]) { errno = EINVAL; return -1; }
-    if (lstat(path, &st) != 0) return -1;
-    if (!S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 0077) != 0) {
-        errno = EPERM;
-        return -1;
-    }
-    return 0;
+    int fd = aether_open_private_dir(path);
+    if (fd < 0) return -1;
+    return close(fd);
 }
 
 static int aether_endpoint_store(AetherNode *n,
