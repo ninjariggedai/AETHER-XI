@@ -341,6 +341,8 @@ typedef struct {
     char address[160];
     uint8_t node_id[AETHER_NODE_ID_SIZE];
     bool identified;
+    bool has_expected_node_id; /* outbound DHT dial: bind endpoint to advertised identity */
+    uint8_t expected_node_id[AETHER_NODE_ID_SIZE];
     bool send_failed; /* a partial/failed frame poisons this TCP stream */
     AetherPeerState state;
     AetherSession session;
@@ -418,6 +420,8 @@ typedef struct {
     char host[128];
     char port[16];
     uint64_t started_ms;
+    bool has_expected_node_id;
+    uint8_t expected_node_id[AETHER_NODE_ID_SIZE];
 } AetherPendingConnect;
 
 /* -------------------------------------------------------------------------- */
@@ -532,6 +536,9 @@ typedef struct {
  * peer-management logic) needs to call it to opportunistically dial newly
  * discovered contacts. */
 static int aether_connect_peer_async(AetherNode *n, const char *host, const char *port);
+static int aether_connect_peer_expected_async(AetherNode *n, const char *host,
+                                               const char *port,
+                                               const uint8_t expected_id[AETHER_NODE_ID_SIZE]);
 
 /* -------------------------------------------------------------------------- */
 /* Socket helpers                                                             */
@@ -1843,7 +1850,7 @@ static void aether_dht_bootstrap_round(AetherNode *n)
 
         char host[128], port[16];
         aether_split_host_port(closest[i].address, host, sizeof(host), port, sizeof(port));
-        if (aether_connect_peer_async(n, host, port) == 0)
+        if (aether_connect_peer_expected_async(n, host, port, closest[i].node_id) == 0)
             dialed++;
     }
 }
@@ -1871,6 +1878,16 @@ static void aether_handle_frame(AetherNode *n, AetherPeer *p,
         if (f->payload_len != sizeof(AetherHelloPayload))
             return;
         const AetherHelloPayload *h = (const AetherHelloPayload *)payload;
+        if (p->has_expected_node_id &&
+            sodium_memcmp(p->expected_node_id, h->node_id, AETHER_NODE_ID_SIZE) != 0) {
+            char expected[17], actual[17];
+            aether_hex(p->expected_node_id, 8, expected, sizeof(expected));
+            aether_hex(h->node_id, 8, actual, sizeof(actual));
+            fprintf(stderr, "[identity] outbound endpoint mismatch: expected %s, received %s; closing\n",
+                    expected, actual);
+            p->send_failed = true;
+            return;
+        }
         memcpy(p->node_id, h->node_id, AETHER_NODE_ID_SIZE);
         memcpy(p->remote_ephemeral, h->ephemeral, AETHER_EPHEMERAL_PUBLIC);
         memcpy(p->remote_history_root, h->history_root, AETHER_HASH_SIZE);
@@ -2262,6 +2279,8 @@ static int aether_receive_peer(AetherNode *n, size_t idx)
         }
 
         aether_handle_frame(n, p, &f, p->rx + sizeof(AetherFrame));
+        if (p->send_failed)
+            return -1; /* includes an outbound identity-pin mismatch */
 
         memmove(p->rx, p->rx + total, p->rx_len - total);
         p->rx_len -= total;
@@ -2347,7 +2366,9 @@ static int aether_connect_peer(AetherNode *n, const char *host, const char *port
  * registered in n->pending_connects, and the main poll loop watches it for
  * writability (or error) to know when it resolves.
  */
-static int aether_connect_peer_async(AetherNode *n, const char *host, const char *port)
+static int aether_connect_peer_expected_async(AetherNode *n, const char *host,
+                                               const char *port,
+                                               const uint8_t expected_id[AETHER_NODE_ID_SIZE])
 {
     if (n->pending_connect_count >= AETHER_MAX_PEERS)
         return -1;
@@ -2370,6 +2391,10 @@ static int aether_connect_peer_async(AetherNode *n, const char *host, const char
             /* Rare but possible (e.g. connecting to localhost) — completed
              * immediately, treat like the sync path. */
             AetherPeer *p = aether_node_add_peer(n, fd, it->ai_addr, it->ai_addrlen);
+            if (p && expected_id) {
+                memcpy(p->expected_node_id, expected_id, AETHER_NODE_ID_SIZE);
+                p->has_expected_node_id = true;
+            }
             if (p && aether_send_hello(n, p, false) == 0) {
                 result = 0;
                 break;
@@ -2387,11 +2412,21 @@ static int aether_connect_peer_async(AetherNode *n, const char *host, const char
         snprintf(pc->host, sizeof(pc->host), "%s", host);
         snprintf(pc->port, sizeof(pc->port), "%s", port);
         pc->started_ms = aether_now_ms();
+        if (expected_id) {
+            memcpy(pc->expected_node_id, expected_id, AETHER_NODE_ID_SIZE);
+            pc->has_expected_node_id = true;
+        }
         result = 0;
         break;
     }
     freeaddrinfo(res);
     return result;
+}
+
+/* Manual operator-initiated connects have no pre-known identity. */
+static int aether_connect_peer_async(AetherNode *n, const char *host, const char *port)
+{
+    return aether_connect_peer_expected_async(n, host, port, NULL);
 }
 
 /* Called each loop iteration for any pending_connects fd that poll() marked
@@ -2409,6 +2444,10 @@ static void aether_finish_pending_connect(AetherNode *n, size_t idx, bool timed_
             socklen_t alen = sizeof(addr);
             if (getpeername(pc->fd, (struct sockaddr *)&addr, &alen) == 0) {
                 AetherPeer *p = aether_node_add_peer(n, pc->fd, (struct sockaddr *)&addr, alen);
+                if (p && pc->has_expected_node_id) {
+                    memcpy(p->expected_node_id, pc->expected_node_id, AETHER_NODE_ID_SIZE);
+                    p->has_expected_node_id = true;
+                }
                 if (p) {
                     if (aether_send_hello(n, p, false) == 0) {
                         ok = true;
