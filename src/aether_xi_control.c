@@ -947,7 +947,7 @@ static int aether_endpoint_load(AetherNode *n)
                     rec.version == AETHER_ENDPOINT_VERSION &&
                     sodium_memcmp(rec.node_id, filename_id, sizeof(filename_id)) == 0 &&
                     sodium_memcmp(rec.node_id, n->identity.public_key, AETHER_NODE_ID_SIZE) != 0 &&
-                    memchr(rec.address, '\\0', sizeof(rec.address)) != NULL &&
+                    memchr(rec.address, '\0', sizeof(rec.address)) != NULL &&
                     aether_endpoint_address_valid(rec.address);
         }
         uint8_t digest[AETHER_HASH_SIZE];
