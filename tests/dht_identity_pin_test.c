@@ -85,7 +85,7 @@ int main(void)
 
     /* Once a node ID has an endpoint learned from a successfully
      * authenticated handshake, later DHT gossip cannot replace that address. */
-    AetherNode routing;
+    static AetherNode routing;
     memset(&routing, 0, sizeof(routing));
     routing.identity.public_key[0] = 0x44;
     uint8_t contact_id[AETHER_NODE_ID_SIZE] = {0};
