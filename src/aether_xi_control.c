@@ -270,7 +270,7 @@ static int aether_identity_parent(const char *path, char *parent, size_t parent_
         size_t plen = slash == path ? 1u : (size_t)(slash - path);
         if (plen >= parent_len) { errno = ENAMETOOLONG; return -1; }
         memcpy(parent, path, plen);
-        parent[plen] = '\\0';
+        parent[plen] = '\0';
     }
     return 0;
 }
