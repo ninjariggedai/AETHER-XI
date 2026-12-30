@@ -1359,8 +1359,11 @@ static int aether_inbox_validate_fd(int fd, const uint8_t sender[AETHER_NODE_ID_
     AetherInboxRecord rec;
     struct stat st;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
-        st.st_size < (off_t)sizeof(rec))
+        st.st_uid != geteuid() || (st.st_mode & 0077) != 0 ||
+        st.st_size < (off_t)sizeof(rec)) {
+        errno = EPERM;
         return -1;
+    }
     if (lseek(fd, 0, SEEK_SET) < 0) return -1;
     size_t got = 0;
     while (got < sizeof(rec)) {
@@ -1402,17 +1405,22 @@ static int aether_inbox_commit(AetherNode *n,
                                const uint8_t *payload, uint32_t payload_len)
 {
     if (payload_len > AETHER_DELIVERY_MAX_PAYLOAD) { errno = EMSGSIZE; return -1; }
-    char path[640], temp[704];
+    char path[640], temp[NAME_MAX + 48];
     if (aether_inbox_path(n, sender, id, path, sizeof(path)) != 0) return -1;
-    int existing = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    const char *base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    int dfd = aether_open_private_dir(n->inbox_dir);
+    if (dfd < 0) return -1;
+    int existing = openat(dfd, base, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (existing >= 0) {
         int valid = aether_inbox_validate_fd(existing, sender, id);
         int saved = errno;
         close(existing);
+        close(dfd);
         if (valid != 0) { errno = saved; return -1; }
         return 1;
     }
-    if (errno != ENOENT) return -1;
+    if (errno != ENOENT) { int saved = errno; close(dfd); errno = saved; return -1; }
 
     AetherInboxRecord rec;
     memset(&rec, 0, sizeof(rec));
@@ -1427,23 +1435,27 @@ static int aether_inbox_commit(AetherNode *n,
     randombytes_buf(nonce, sizeof(nonce));
     char suffix[17];
     aether_hex(nonce, sizeof(nonce), suffix, sizeof(suffix));
-    int used = snprintf(temp, sizeof(temp), "%s/.%s.%s.tmp", n->inbox_dir,
-                        strrchr(path, '/') ? strrchr(path, '/') + 1 : "inbox", suffix);
-    if (used < 0 || (size_t)used >= sizeof(temp)) { errno = ENAMETOOLONG; return -1; }
-    int fd = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
-    if (fd < 0) return -1;
+    int used = snprintf(temp, sizeof(temp), ".%s.%s.tmp", base, suffix);
+    if (used < 0 || (size_t)used >= sizeof(temp)) {
+        close(dfd); errno = ENAMETOOLONG; return -1;
+    }
+    int fd = openat(dfd, temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) { int saved = errno; close(dfd); errno = saved; return -1; }
     int rc = aether_write_all_fd(fd, (const uint8_t *)&rec, sizeof(rec));
     if (rc == 0 && payload_len) rc = aether_write_all_fd(fd, payload, payload_len);
     if (rc == 0 && fsync(fd) != 0) rc = -1;
     int saved = errno;
     if (close(fd) != 0 && rc == 0) { rc = -1; saved = errno; }
-    if (rc == 0 && rename(temp, path) != 0) { rc = -1; saved = errno; }
-    if (rc == 0) {
-        int dfd = open(n->inbox_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (dfd < 0 || fsync(dfd) != 0) { rc = -1; saved = errno; }
-        if (dfd >= 0) close(dfd);
+    /* No-replace publication prevents concurrent duplicate deliveries from
+     * replacing an already committed inbox event. */
+    if (rc == 0 && linkat(dfd, temp, dfd, base, 0) != 0) {
+        rc = -1; saved = errno;
     }
-    if (rc != 0) { unlink(temp); errno = saved; return -1; }
+    if (unlinkat(dfd, temp, 0) != 0 && rc == 0) { rc = -1; saved = errno; }
+    if (rc == 0 && fsync(dfd) != 0) { rc = -1; saved = errno; }
+    if (rc != 0) (void)unlinkat(dfd, temp, 0);
+    if (close(dfd) != 0 && rc == 0) { rc = -1; saved = errno; }
+    if (rc != 0) { errno = saved ? saved : EIO; return -1; }
     return 0;
 }
 
