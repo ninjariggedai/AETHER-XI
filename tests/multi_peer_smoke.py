@@ -143,6 +143,9 @@ def main() -> None:
                     f"Expected two ACKs echoing {message_id}; received {len(matching_acks)}.\n"
                     + b.snapshot()
                 )
+            if sum("status=matched" in line for line in matching_acks) != 2:
+                raise SystemExit("ACKs were received but did not match both pending peer deliveries.\\n"
+                                 + b.snapshot())
             print("PASS: three nodes authenticated; broadcast DATA was independently decrypted "
                   "by two peers; both ACKs echoed the same 128-bit message ID.")
         finally:
