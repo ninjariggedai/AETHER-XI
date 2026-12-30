@@ -174,6 +174,23 @@ int main(void)
     snprintf(node.endpoint_dir, sizeof(node.endpoint_dir), "%s", original_dir);
     unlink(link_dir);
 
+    /* Reject symlinks in ancestor components, not only the final directory. */
+    char parent_real[512], parent_link[512], nested_dir[512], nested_path[512];
+    snprintf(parent_real, sizeof(parent_real), "%s-parent", dir);
+    snprintf(parent_link, sizeof(parent_link), "%s-parent-link", dir);
+    snprintf(nested_dir, sizeof(nested_dir), "%s/child", parent_real);
+    if (mkdir(parent_real, 0700) != 0 || mkdir(nested_dir, 0700) != 0 ||
+        symlink(parent_real, parent_link) != 0) return 32;
+    snprintf(nested_path, sizeof(nested_path), "%s/child", parent_link);
+    snprintf(node.endpoint_dir, sizeof(node.endpoint_dir), "%s", nested_path);
+    if (aether_endpoint_load(&node) == 0) return 33;
+    if (aether_endpoint_store(&node, trusted, "192.0.2.10:4100", 0, 0) == 0)
+        return 34;
+    snprintf(node.endpoint_dir, sizeof(node.endpoint_dir), "%s", original_dir);
+    unlink(parent_link);
+    rmdir(nested_dir);
+    rmdir(parent_real);
+
     unlink(trusted_path);
     unlink(corrupt_path);
     unlink(linked_path);
