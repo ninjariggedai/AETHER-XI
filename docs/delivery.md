@@ -1,0 +1,116 @@
+# AETHER XI — Reliable delivery design
+
+## Status
+
+This is the design contract for the next transport increment. It is not a claim that retries, persistence, or end-to-end receipts are implemented. The current implementation remains an in-memory, direct-peer ACK tracker with a 60-second expiry window.
+
+## 1. Delivery scope and terminology
+
+A delivery is one logical DATA message addressed to one authenticated destination identity. A broadcast command is a fan-out operation that creates one delivery obligation per selected peer; all fan-out copies may share the current 128-bit message identifier on the wire, but each obligation is scoped to a distinct peer identity.
+
+The first reliable-delivery increment will guarantee at-least-once transmission attempts to a configured direct peer while the node remains running and the retry budget remains. It will not claim durable delivery across process restart. Durable outbox semantics require a separate journal format, crash-safe write ordering, recovery tests, and explicit disk-full behavior.
+
+An ACK means only that the directly connected authenticated peer accepted the DATA into its receive path and emitted the corresponding ACK. It does not prove that a remote application committed a side effect, that a multi-hop destination received the message, or that a downstream agent completed a task. Those require separate receipt types and semantics.
+
+## 2. Delivery record
+
+Each pending obligation must retain:
+
+- 128-bit logical message identifier;
+- destination node identity (32-byte authenticated public key);
+- immutable plaintext payload and exact payload length;
+- original DATA flags and destination identity;
+- creation time, last-attempt time, next-attempt deadline, and absolute expiry;
+- attempt count and terminal state;
+- a stable per-delivery record generation to reject stale timer work after slot reuse.
+
+The payload must be copied before the caller's command buffer goes out of scope. Records must be bounded by both count and aggregate retained bytes. Admission must fail explicitly before the first send if either limit is exceeded; silently sending without a trackable record would create an unobservable reliability gap.
+
+## 3. State machine
+
+```text
+QUEUED -> IN_FLIGHT -> ACKED
+  |           |
+  |           +-> RETRY_WAIT -> IN_FLIGHT
+  |                         |
+  +-> EXPIRED <-------------+
+  +-> REJECTED (local admission / invalid destination)
+  +-> FAILED (retry or lifetime budget exhausted)
+```
+
+- QUEUED: record admitted, not yet transmitted.
+- IN_FLIGHT: one attempt was fully written to the selected authenticated peer socket; waiting for its peer-scoped ACK.
+- RETRY_WAIT: the attempt timed out or its peer disconnected; retry is eligible after backoff and only after an authenticated session to the same destination identity is available.
+- ACKED: a valid ACK from the exact destination identity matched both message ID and record generation. Terminal.
+- EXPIRED: absolute delivery lifetime elapsed. Terminal; this is not evidence that the remote node failed.
+- REJECTED: local validation or resource admission failed before transmission.
+- FAILED: bounded attempt policy was exhausted. Terminal and distinct from ACKED.
+
+A partial frame write is not a successful attempt. The current blocking send helper may have written a header or body prefix before a timeout; therefore the stream must be closed on an incomplete frame and the logical DATA must be retried on a fresh authenticated connection. Never append a second frame to a stream whose frame boundary may have been truncated.
+
+## 4. Retry policy
+
+Use bounded exponential backoff with jitter, for example a 500 ms base, a 30 s cap, and a maximum attempt count plus an absolute lifetime. Exact constants should be configurable and tested under a fake/controllable clock before being treated as protocol policy.
+
+Retry scheduling must be driven by monotonic time. Retry the same logical message ID and immutable payload. Do not generate a new ID per attempt: receiver deduplication and repeated ACK behavior depend on stable identity.
+
+Retry only over a peer whose authenticated public identity exactly matches the record destination. A newly connected peer at the same IP address is not sufficient. Do not broadcast a unicast retry to arbitrary peers as a fallback.
+
+For fan-out, maintain independent peer-scoped records. An ACK from one peer must not clear another peer's obligation. A failed or expired recipient must not be reported as success because another recipient acknowledged.
+
+## 5. Reconnect and session rules
+
+The node needs an authenticated endpoint book mapping a previously authenticated node identity to one or more bounded, validated dial endpoints, with freshness and provenance. Endpoints learned from a peer are hints, not identity proofs. A reconnect attempt must complete the existing cryptographic handshake and match the expected node identity before queued data can be sent.
+
+Do not reuse an old session key, sequence counter, or ciphertext after reconnect. Re-encode and re-encrypt the retained plaintext using the new session. The logical delivery ID remains stable across sessions.
+
+Connection attempts need per-identity deduplication, rate limits, backoff, and bounded endpoint storage. Simultaneous inbound/outbound connections for the same identity need a deterministic winner rule before a retry scheduler can safely select a transport.
+
+## 6. Receiver deduplication
+
+The receiver must bind deduplication to the authenticated sender identity and message ID, not message ID alone. A duplicate DATA with ACK requested must trigger another ACK but must not repeat the application delivery.
+
+The current in-memory seen cache is bounded and does not survive restart. Before durable delivery is advertised, deduplication records must be committed atomically with the application's acceptance boundary or the system must document the duplicate window after crash. Exactly-once side effects cannot be claimed from transport ACKs alone.
+
+## 7. ACK validation
+
+An ACK is accepted only when:
+
+1. the frame arrived on an established authenticated session;
+2. its authenticated peer identity matches the pending destination identity;
+3. the message ID matches a live pending record for that peer;
+4. the frame is valid under the ACK-specific wire rules.
+
+Unmatched, duplicate, late, and wrong-peer ACKs must be counted separately. ACK handling must be idempotent. The current implementation already scopes matching to peer identity and message ID; future record generations must also prevent stale slot reuse.
+
+## 8. Memory, persistence, and abuse limits
+
+Set explicit limits for pending record count, total payload bytes, maximum payload size, retry attempts, per-peer queued bytes, and total queued bytes. Apply admission control before allocation. Wipe retained payloads before freeing them. Avoid unbounded retry queues when a peer remains offline.
+
+The initial increment is deliberately memory-only. A later durable outbox must use a versioned journal with checksummed records, atomic commit boundaries, fsync policy, bounded recovery, corruption handling, compaction, and explicit retention. A hash chain alone is not adversarial tamper protection.
+
+## 9. Required tests before enabling retries
+
+- ACK arrives before timeout: record becomes ACKED and no retry is sent.
+- ACK is lost: receiver sees the same ID again, does not redeliver, and emits a second ACK.
+- Peer disconnects mid-header and mid-body: socket is discarded; retry waits for a newly authenticated session.
+- Reconnect to a different identity at the old endpoint: delivery is not sent.
+- Correct identity reconnects at a changed endpoint: delivery resumes after authentication.
+- One broadcast recipient ACKs and another disconnects: states remain independent.
+- Wrong-peer, duplicate, late, and unknown ACKs cannot clear records.
+- Queue count and byte budgets reject admission deterministically.
+- Retry budget and absolute expiry terminate without claiming success.
+- Process restart loses memory-only records and reports that limitation; later durable-outbox tests must prove recovery across crash points.
+- Fault injection covers partial writes, packet loss, ACK loss, duplicated DATA, reconnect races, and session key rotation.
+
+## 10. Implementation order
+
+1. Refactor pending records into an owned, bounded delivery queue with explicit admission and terminal states.
+2. Add receiver deduplication keyed by authenticated sender identity plus message ID.
+3. Make partial-frame send failure close the affected stream and add deterministic socket fault injection.
+4. Add endpoint-book and reconnect identity verification.
+5. Add monotonic retry scheduling and bounded backoff.
+6. Add state/metrics and multi-process integration tests.
+7. Design and implement a durable outbox only after memory-only retry behavior is correct.
+
+No UI should display "delivered" for a queued, transmitted, or merely ACK-pending record. Expose distinct states and their evidence.
