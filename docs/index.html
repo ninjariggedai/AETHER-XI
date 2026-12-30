@@ -57,7 +57,7 @@
  const ctx=canvas.getContext('2d',{alpha:true});
  if(!ctx) return;
  const reduce=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
- let w=0,h=0,dpr=1,raf=0,frame=0,px=0,py=0,visible=true;
+ let w=0,h=0,dpr=1,raf=0,frame=0,px=0,py=0,visible=true,webglActive=false;
  const nodes=Array.from({length:156},(_,i)=>{
   const shell=i<92?1:i<132?0.76:1.18;
   const k=i<92?i:i<132?i-92:i-132;
@@ -84,8 +84,10 @@
   canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);
   ctx.setTransform(dpr,0,0,dpr,0,0);
  }
+ host.addEventListener('aether:webgl-ready',()=>{webglActive=true;if(raf)cancelAnimationFrame(raf);raf=0;});
+ host.addEventListener('aether:webgl-lost',()=>{webglActive=false;if(visible&&!reduce&&!raf)raf=requestAnimationFrame(draw);if(visible&&reduce)draw();});
  function draw(){
-  if(!visible)return;
+  if(!visible||webglActive)return;
   frame+=reduce?0:.006;
   ctx.clearRect(0,0,w,h);
   const cx=w*.5+px*w*.035,cy=h*.5+py*h*.035;
@@ -204,8 +206,9 @@
  observer.observe(host);
  host.addEventListener('pointermove',e=>{const b=host.getBoundingClientRect();px=(e.clientX-b.left)/b.width-.5;py=(e.clientY-b.top)/b.height-.5;},{passive:true});
  host.addEventListener('pointerleave',()=>{px=py=0;},{passive:true});
- new ResizeObserver(resize).observe(host);resize();draw();fallback.style.display='none';
- canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();canvas.style.display='none';fallback.style.display='block';},{passive:false});
+ new ResizeObserver(resize).observe(host);resize();draw();fallback.style.display='none';host.dispatchEvent(new Event('aether:webgl-ready'));
+ canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();canvas.style.display='none';fallback.style.display='block';host.dispatchEvent(new Event('aether:webgl-lost'));},{passive:false});
+ canvas.addEventListener('webglcontextrestored',()=>{location.reload();},{once:true});
  addEventListener('pagehide',()=>{if(raf)cancelAnimationFrame(raf);observer.disconnect();},{once:true});
 })();
 </script>
