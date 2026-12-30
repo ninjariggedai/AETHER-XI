@@ -503,6 +503,7 @@ typedef struct {
     size_t pending_delivery_count;
     size_t pending_delivery_bytes;
     char delivery_dir[256];
+    char inbox_dir[256];
     uint64_t deliveries_retried;
     uint64_t deliveries_acked;
     uint64_t deliveries_expired;
@@ -907,6 +908,125 @@ typedef struct __attribute__((packed)) {
     uint32_t payload_len;
     uint8_t digest[AETHER_HASH_SIZE];
 } AetherJournalRecord;
+
+#define AETHER_INBOX_MAGIC 0x41584942u /* AXIB */
+#define AETHER_INBOX_VERSION 1u
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t reserved;
+    uint8_t sender[AETHER_NODE_ID_SIZE];
+    uint8_t message_id[16];
+    uint32_t payload_len;
+    uint8_t digest[AETHER_HASH_SIZE];
+} AetherInboxRecord;
+
+static int aether_inbox_path(const AetherNode *n,
+                             const uint8_t sender[AETHER_NODE_ID_SIZE],
+                             const AetherMessageID *id, char *out, size_t cap)
+{
+    char peer_hex[AETHER_NODE_ID_SIZE * 2 + 1], id_hex[33];
+    aether_hex(sender, AETHER_NODE_ID_SIZE, peer_hex, sizeof(peer_hex));
+    aether_hex(id->bytes, sizeof(id->bytes), id_hex, sizeof(id_hex));
+    int used = snprintf(out, cap, "%s/%s-%s.inbox", n->inbox_dir, peer_hex, id_hex);
+    if (used < 0 || (size_t)used >= cap) { errno = ENAMETOOLONG; return -1; }
+    return 0;
+}
+
+static int aether_inbox_validate_fd(int fd, const uint8_t sender[AETHER_NODE_ID_SIZE],
+                                    const AetherMessageID *id)
+{
+    AetherInboxRecord rec;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_size < (off_t)sizeof(rec))
+        return -1;
+    if (lseek(fd, 0, SEEK_SET) < 0) return -1;
+    size_t got = 0;
+    while (got < sizeof(rec)) {
+        ssize_t nr = read(fd, (uint8_t *)&rec + got, sizeof(rec) - got);
+        if (nr > 0) { got += (size_t)nr; continue; }
+        if (nr < 0 && errno == EINTR) continue;
+        errno = EIO; return -1;
+    }
+    if (rec.magic != AETHER_INBOX_MAGIC || rec.version != AETHER_INBOX_VERSION ||
+        rec.payload_len > AETHER_DELIVERY_MAX_PAYLOAD ||
+        st.st_size != (off_t)(sizeof(rec) + rec.payload_len) ||
+        sodium_memcmp(rec.sender, sender, AETHER_NODE_ID_SIZE) != 0 ||
+        sodium_memcmp(rec.message_id, id->bytes, sizeof(id->bytes)) != 0) {
+        errno = EIO; return -1;
+    }
+    uint8_t *payload = malloc(rec.payload_len ? rec.payload_len : 1);
+    if (!payload) return -1;
+    got = 0;
+    while (got < rec.payload_len) {
+        ssize_t nr = read(fd, payload + got, rec.payload_len - got);
+        if (nr > 0) { got += (size_t)nr; continue; }
+        if (nr < 0 && errno == EINTR) continue;
+        sodium_memzero(payload, rec.payload_len); free(payload); errno = EIO; return -1;
+    }
+    uint8_t digest[AETHER_HASH_SIZE];
+    crypto_generichash(digest, sizeof(digest), payload, rec.payload_len, NULL, 0);
+    int valid = sodium_memcmp(digest, rec.digest, sizeof(digest)) == 0;
+    sodium_memzero(payload, rec.payload_len); free(payload);
+    sodium_memzero(digest, sizeof(digest));
+    if (!valid) { errno = EIO; return -1; }
+    return 0;
+}
+
+/* Returns 0 for a newly committed inbox event, 1 for a durable duplicate,
+ * and -1 on storage/validation failure. The caller must ACK only after 0/1. */
+static int aether_inbox_commit(AetherNode *n,
+                               const uint8_t sender[AETHER_NODE_ID_SIZE],
+                               const AetherMessageID *id,
+                               const uint8_t *payload, uint32_t payload_len)
+{
+    if (payload_len > AETHER_DELIVERY_MAX_PAYLOAD) { errno = EMSGSIZE; return -1; }
+    char path[640], temp[704];
+    if (aether_inbox_path(n, sender, id, path, sizeof(path)) != 0) return -1;
+    int existing = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (existing >= 0) {
+        int valid = aether_inbox_validate_fd(existing, sender, id);
+        int saved = errno;
+        close(existing);
+        if (valid != 0) { errno = saved; return -1; }
+        return 1;
+    }
+    if (errno != ENOENT) return -1;
+
+    AetherInboxRecord rec;
+    memset(&rec, 0, sizeof(rec));
+    rec.magic = AETHER_INBOX_MAGIC;
+    rec.version = AETHER_INBOX_VERSION;
+    memcpy(rec.sender, sender, AETHER_NODE_ID_SIZE);
+    memcpy(rec.message_id, id->bytes, sizeof(id->bytes));
+    rec.payload_len = payload_len;
+    crypto_generichash(rec.digest, sizeof(rec.digest), payload, payload_len, NULL, 0);
+
+    uint8_t nonce[8];
+    randombytes_buf(nonce, sizeof(nonce));
+    char suffix[17];
+    aether_hex(nonce, sizeof(nonce), suffix, sizeof(suffix));
+    int used = snprintf(temp, sizeof(temp), "%s/.%s.%s.tmp", n->inbox_dir,
+                        strrchr(path, '/') ? strrchr(path, '/') + 1 : "inbox", suffix);
+    if (used < 0 || (size_t)used >= sizeof(temp)) { errno = ENAMETOOLONG; return -1; }
+    int fd = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return -1;
+    int rc = aether_write_all_fd(fd, (const uint8_t *)&rec, sizeof(rec));
+    if (rc == 0 && payload_len) rc = aether_write_all_fd(fd, payload, payload_len);
+    if (rc == 0 && fsync(fd) != 0) rc = -1;
+    int saved = errno;
+    if (close(fd) != 0 && rc == 0) { rc = -1; saved = errno; }
+    if (rc == 0 && rename(temp, path) != 0) { rc = -1; saved = errno; }
+    if (rc == 0) {
+        int dfd = open(n->inbox_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (dfd < 0 || fsync(dfd) != 0) { rc = -1; saved = errno; }
+        if (dfd >= 0) close(dfd);
+    }
+    if (rc != 0) { unlink(temp); errno = saved; return -1; }
+    return 0;
+}
 
 static int aether_write_all_fd(int fd, const uint8_t *data, size_t len)
 {
@@ -2005,15 +2125,27 @@ static void aether_handle_frame(AetherNode *n, AetherPeer *p,
     if (f->type == AETHER_DATA) {
         AetherMessageID mid;
         memcpy(mid.bytes, f->causal_root + 16, 16); /* simple reuse */
-        if (aether_seen_before(n, &mid, p->node_id)) {
-            /* A retransmission may be the sender recovering a lost ACK. */
+        bool local = sodium_memcmp(f->dest, n->identity.public_key, AETHER_NODE_ID_SIZE) == 0;
+        bool broadcast = (f->flags & AETHER_FLAG_BROADCAST) != 0;
+        int duplicate = (local || broadcast)
+            ? aether_inbox_commit(n, p->node_id, &mid, plain, plain_len)
+            : (aether_seen_before(n, &mid, p->node_id) ? 1 : 0);
+        if (duplicate < 0) {
+            fprintf(stderr, "[inbox] durable commit failed; DATA not acknowledged\\n");
+            n->frames_dropped++;
+            free(decrypted);
+            return;
+        }
+        if (duplicate > 0) {
+            /* A retransmission may be recovering a lost ACK. Durable inbox
+             * identity survives restart, so this path never repeats delivery. */
             if (f->flags & AETHER_FLAG_ACK_REQUEST) {
                 AetherFrame ack;
                 aether_frame_init(&ack, AETHER_ACK);
                 memcpy(ack.source, n->identity.public_key, AETHER_NODE_ID_SIZE);
                 memcpy(ack.dest, f->source, AETHER_NODE_ID_SIZE);
                 memcpy(ack.causal_root + 16, mid.bytes, sizeof(mid.bytes));
-                const uint8_t ack_marker = 1; /* force AEAD authentication of ACK header */
+                const uint8_t ack_marker = 1;
                 ack.payload_len = sizeof(ack_marker);
                 aether_peer_send_frame(n, p, &ack, &ack_marker);
             }
@@ -2021,9 +2153,6 @@ static void aether_handle_frame(AetherNode *n, AetherPeer *p,
             free(decrypted);
             return;
         }
-
-        bool local = sodium_memcmp(f->dest, n->identity.public_key, AETHER_NODE_ID_SIZE) == 0;
-        bool broadcast = (f->flags & AETHER_FLAG_BROADCAST) != 0;
 
         if (local || broadcast) {
             char src[17];
@@ -2694,6 +2823,10 @@ int main(int argc, char **argv)
     }
     if (mkdir(node.delivery_dir, 0700) < 0 && errno != EEXIST) {
         perror("delivery journal directory"); return 1;
+    }
+    snprintf(node.inbox_dir, sizeof(node.inbox_dir), "%s/inbox-%s", AETHER_IDENTITY_DIR, argv[1]);
+    if (mkdir(node.inbox_dir, 0700) < 0 && errno != EEXIST) {
+        perror("durable inbox directory"); return 1;
     }
     if (aether_journal_load(&node) != 0) {
         fprintf(stderr, "delivery journal recovery failed\\n"); return 1;
