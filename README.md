@@ -26,6 +26,7 @@ The recovered legacy HTML preview contains hard-coded demonstration peers, count
 - `src/aether_xi_web_preview.html` — recovered legacy preview; contains hard-coded demo data and is not an operational dashboard.
 - `docs/index.html` — static GitHub Pages project site.
 - `docs/architecture.md` — current implementation inventory and architecture direction.
+- `docs/protocol.md` — current frame layout and delivery-identifier behavior.
 - `docs/identity.md` — visual identity and asset usage.
 - `docs/assets/aether-mark.svg` — scalable AETHER XI signature mark.
 - `tests/two_node_smoke.py` — two-process authenticated encrypted-delivery smoke test.
