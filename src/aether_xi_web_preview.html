@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AETHER XI — Node Console Preview</title>
+<style>
+:root{--bg:#070b10;--panel:#0d141c;--panel2:#111b25;--line:#20303d;--text:#d9e5ed;--muted:#718493;--accent:#52d6ff;--green:#48e29b;--amber:#ffc857;--red:#ff6874}
+*{box-sizing:border-box} body{margin:0;background:radial-gradient(circle at 80% -10%,#123042 0,#070b10 42%);color:var(--text);font:14px/1.45 Inter,ui-sans-serif,system-ui,sans-serif}
+.app{max-width:1440px;margin:auto;padding:22px}.top{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px}
+.brand{display:flex;gap:12px;align-items:center}.logo{width:40px;height:40px;border:1px solid #315667;border-radius:11px;display:grid;place-items:center;color:var(--accent);box-shadow:0 0 25px #1a839933}.brand b{font-size:18px;letter-spacing:.12em}.brand span{display:block;color:var(--muted);font-size:11px;letter-spacing:.08em}
+.status{display:flex;gap:8px;align-items:center;color:var(--green);font-size:12px}.dot{width:8px;height:8px;background:var(--green);border-radius:50%;box-shadow:0 0 12px var(--green)}
+.grid{display:grid;grid-template-columns:1.5fr .8fr;gap:14px}.panel{background:linear-gradient(145deg,#0e161f,#0a1118);border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:0 12px 35px #0005}.head{padding:13px 16px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center}.head b{font-size:12px;letter-spacing:.09em;text-transform:uppercase}.head small{color:var(--muted)}
+.content{padding:16px}.hero{min-height:390px;position:relative}.network{height:330px;position:relative;border:1px solid #182631;border-radius:12px;background:radial-gradient(circle,#10212b 0,#081016 60%);overflow:hidden}
+svg{width:100%;height:100%}.node circle{fill:#0b151d;stroke:#426273;stroke-width:2}.node text{fill:#cbd9e2;font-size:12px}.node.main circle{stroke:var(--accent);filter:drop-shadow(0 0 8px #52d6ff77)}.link{stroke:#31515f;stroke-width:1.5;stroke-dasharray:5 6;animation:flow 2s linear infinite}.link.hot{stroke:var(--accent);stroke-width:2}.packet{fill:var(--accent);filter:drop-shadow(0 0 5px var(--accent));animation:travel 3s linear infinite}@keyframes flow{to{stroke-dashoffset:-22}}@keyframes travel{from{offset-distance:0%}to{offset-distance:100%}}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin-top:10px}.stat{padding:12px;border:1px solid var(--line);border-radius:10px;background:#0a1118}.stat strong{display:block;font-size:20px}.stat span{color:var(--muted);font-size:11px}
+.side{display:grid;gap:14px}.metric{display:flex;justify-content:space-between;padding:10px 0;border-bottom:1px solid #17242e}.metric:last-child{border:0}.metric span{color:var(--muted)}.pill{padding:3px 7px;border-radius:999px;background:#123325;color:var(--green);font-size:10px}.amber{background:#352c14;color:var(--amber)}
+.log{height:220px;overflow:auto;padding:12px;font:12px ui-monospace,SFMono-Regular,Menlo,monospace;color:#9db1bd}.log div{margin:0 0 8px}.time{color:#526b79}.ok{color:var(--green)}.info{color:var(--accent)}.warn{color:var(--amber)}
+.bottom{margin-top:14px;display:grid;grid-template-columns:1fr 1fr;gap:14px}.bar{height:7px;background:#15222c;border-radius:5px;overflow:hidden}.bar i{display:block;height:100%;width:68%;background:var(--accent);box-shadow:0 0 12px #52d6ff66}.cmd{display:flex;gap:8px}.cmd input{flex:1;background:#081017;border:1px solid var(--line);border-radius:8px;color:var(--text);padding:10px;font:12px ui-monospace}.cmd button{background:#10303c;border:1px solid #245667;color:var(--accent);border-radius:8px;padding:0 15px;cursor:pointer}.footer{color:#526673;font-size:10px;margin-top:12px;text-align:center}
+@media(max-width:900px){.grid,.bottom{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,1fr)}.top{align-items:flex-start;gap:15px;flex-direction:column}}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="top">
+    <div class="brand"><div class="logo">✦</div><div><b>AETHER XI</b><span>SECURE DISTRIBUTED NODE CONSOLE · PREVIEW</span></div></div>
+    <div class="status"><i class="dot"></i> <span id="nodeStatus">CONNECTING…</span></div>
+  </div>
+
+  <div class="grid">
+    <section class="panel hero">
+      <div class="head"><b>Mesh topology</b><small id="clock">CONNECTING…</small></div>
+      <div class="content">
+        <div class="network">
+          <svg viewBox="0 0 800 330" aria-label="Aether mesh preview">
+            <line class="link hot" x1="400" y1="165" x2="160" y2="85"/><line class="link" x1="400" y1="165" x2="650" y2="80"/>
+            <line class="link" x1="400" y1="165" x2="165" y2="255"/><line class="link hot" x1="400" y1="165" x2="655" y2="255"/>
+            <line class="link" x1="160" y1="85" x2="650" y2="80"/><line class="link" x1="165" y1="255" x2="655" y2="255"/>
+            <circle class="packet" cx="0" cy="0" r="4"><animateMotion dur="2.8s" repeatCount="indefinite" path="M400 165 L160 85"/></circle>
+            <circle class="packet" cx="0" cy="0" r="4"><animateMotion dur="3.2s" begin=".8s" repeatCount="indefinite" path="M400 165 L655 255"/></circle>
+            <g class="node main"><circle cx="400" cy="165" r="30"/><text x="400" y="169" text-anchor="middle">AETHER</text><text x="400" y="215" text-anchor="middle">THIS NODE</text></g>
+            <g class="node"><circle cx="160" cy="85" r="22"/><text x="160" y="124" text-anchor="middle">peer-01</text></g>
+            <g class="node"><circle cx="650" cy="80" r="22"/><text x="650" y="119" text-anchor="middle">peer-02</text></g>
+            <g class="node"><circle cx="165" cy="255" r="22"/><text x="165" y="294" text-anchor="middle">peer-03</text></g>
+            <g class="node"><circle cx="655" cy="255" r="22"/><text x="655" y="294" text-anchor="middle">peer-04</text></g>
+          </svg>
+        </div>
+        <div class="stats">
+          <div class="stat"><strong id="peerCount">—</strong><span>ESTABLISHED PEERS</span></div>
+          <div class="stat"><strong id="routeCount">—</strong><span>ACTIVE ROUTES</span></div>
+          <div class="stat"><strong id="frameRate">—</strong><span>FRAMES / MIN</span></div>
+          <div class="stat"><strong id="medianRtt">—</strong><span>MEDIAN RTT</span></div>
+        </div>
+      </div>
+    </section>
+
+    <aside class="side">
+      <section class="panel"><div class="head"><b>Node identity</b><span class="pill">AUTHENTICATED</span></div><div class="content">
+        <div class="metric"><span>Protocol</span><b>AETX v2.0</b></div>
+        <div class="metric"><span>Identity</span><b>7f3a…91c2</b></div>
+        <div class="metric"><span>Session crypto</span><b>ChaCha20-Poly1305</b></div>
+        <div class="metric"><span>Signature</span><b>Ed25519</b></div>
+        <div class="metric"><span>Post-quantum</span><span class="pill">ML-KEM</span></div>
+      </div></section>
+      <section class="panel"><div class="head"><b>DHT discovery</b><span class="pill amber">ROUND ACTIVE</span></div><div class="content">
+        <div class="metric"><span>Bucket occupancy</span><b>41 / 256</b></div>
+        <div class="metric"><span>Contacts</span><b>126</b></div>
+        <div class="metric"><span>Alpha queries</span><b>3</b></div>
+        <div class="metric"><span>Last bootstrap</span><b>8s ago</b></div>
+        <div style="margin-top:10px"><div class="bar"><i></i></div></div>
+      </div></section>
+    </aside>
+  </div>
+
+  <div class="bottom">
+    <section class="panel"><div class="head"><b>Protocol event stream</b><small>47 events</small></div>
+      <div class="log" id="log">
+        <div><span class="time">09:39:12</span> <span class="ok">AUTH_OK</span> peer-04 session established</div>
+        <div><span class="time">09:39:11</span> <span class="info">DHT_FIND_NODE</span> query → 3 contacts</div>
+        <div><span class="time">09:39:10</span> <span class="ok">ROUTE</span> gossip accepted · ttl=62</div>
+        <div><span class="time">09:39:08</span> <span class="info">CAUSAL_PUT</span> history root advanced</div>
+        <div><span class="time">09:39:07</span> <span class="ok">PING/PONG</span> peer-02 · rtt=17ms</div>
+        <div><span class="time">09:39:05</span> <span class="warn">HOLO</span> fragment queued · 2/8</div>
+        <div><span class="time">09:39:02</span> <span class="ok">AUTH_OK</span> peer-01 session established</div>
+      </div>
+    </section>
+    <section class="panel"><div class="head"><b>Command console</b><small>LIVE C NODE</small></div><div class="content">
+      <p style="color:var(--muted);margin-top:0">A browser-facing concept for the C node's runtime controls. Try a command below.</p>
+      <div class="cmd"><input id="input" value="peers"><button onclick="runCmd()">SEND</button></div>
+      <pre id="out" style="white-space:pre-wrap;color:#9db1bd;font:12px ui-monospace;margin-bottom:0">Waiting for the C node…</pre>
+    </div></section>
+  </div>
+  <div class="footer">AETHER XI interface concept derived from the supplied aether_xi.c protocol implementation. This page is a visual preview, not a live network client.</div>
+</div>
+<script>
+const log=document.getElementById('log'), input=document.getElementById('input'), out=document.getElementById('out');
+let lastRx=0,lastT=Date.now();
+async function api(path){const r=await fetch(path,{cache:'no-store'});return r.json()}
+async function refresh(){
+ try{
+  const [s,ps,rs,l]=await Promise.all([api('/api/status'),api('/api/peers'),api('/api/routes'),api('/api/log')]);
+  document.getElementById('nodeStatus').textContent=s.online?'NODE ONLINE':'NODE OFFLINE';
+  document.querySelector('.dot').style.background=s.online?'var(--green)':'var(--red)';
+  document.getElementById('peerCount').textContent=s.peers;
+  document.getElementById('routeCount').textContent=s.routes;
+  const now=Date.now(), rate=Math.max(0,Math.round((s.rx-lastRx)*60000/Math.max(1,now-lastT))); lastRx=s.rx; lastT=now;
+  document.getElementById('frameRate').textContent=rate>=1000?(rate/1000).toFixed(1)+'k':rate;
+  const rr=ps.filter(p=>p.rtt>0).map(p=>p.rtt); document.getElementById('medianRtt').textContent=rr.length?Math.round(rr.sort((a,b)=>a-b)[Math.floor(rr.length/2)])+' ms':'—';
+  document.getElementById('clock').textContent='LIVE · '+new Date().toLocaleTimeString([], {hour12:false});
+  if(l.length){log.innerHTML=l.slice(-30).reverse().map(x=>'<div>'+escapeHtml(x)+'</div>').join('')}
+  document.querySelector('.head small').textContent=rs.length+' routes · '+s.objects+' objects';
+ }catch(e){document.getElementById('nodeStatus').textContent='BRIDGE OFFLINE';}
+}
+function escapeHtml(x){return x.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+async function runCmd(){
+ const c=input.value.trim(); if(!c)return;
+ out.textContent='Sending…';
+ try{const r=await fetch('/api/command',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command:c})});const j=await r.json();out.textContent=(j.output||[]).join('\n')||'Command sent.';refresh()}catch(e){out.textContent='Bridge unavailable: '+e}
+}
+input.addEventListener('keydown',e=>{if(e.key==='Enter')runCmd()});
+setInterval(refresh,1000); refresh();
+</script>
+</body>
+</html>

@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+import json, os, re, subprocess, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HOST='127.0.0.1'
+PORT=int(os.environ.get('AETHER_WEB_PORT','8787'))
+ROOT=Path(__file__).resolve().parent
+UI=ROOT/'aether_xi_web_preview.html'
+
+def start_node():
+    if len(sys.argv) < 2:
+        print('usage: aether_control.py /path/to/aether_xi <listen-port> [peer-host peer-port]...', file=sys.stderr)
+        raise SystemExit(2)
+    cmd=sys.argv[1:]
+    p=subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       text=True, bufsize=1)
+    return p
+
+node=start_node()
+lock=threading.Lock()
+output=[]
+
+def reader():
+    for line in node.stdout:
+        with lock:
+            output.append(line.rstrip('\n'))
+            if len(output)>1000: del output[:-1000]
+threading.Thread(target=reader,daemon=True).start()
+
+def send(cmd, wait=0.25):
+    with lock:
+        before=len(output)
+        node.stdin.write(cmd.strip()+'\n'); node.stdin.flush()
+    time.sleep(wait)
+    with lock: return output[before:]
+
+def stats():
+    lines=send('stats',0.12)
+    text='\n'.join(lines)
+    m=re.search(r'uptime=(\d+)s',text); uptime=int(m.group(1)) if m else 0
+    m=re.search(r'peers=(\d+) routes=(\d+) objects=(\d+) agents=(\d+)',text)
+    peers, routes, objects, agents=map(int,m.groups()) if m else (0,0,0,0)
+    m=re.search(r'rx=(\d+) tx=(\d+) fwd=(\d+) drop=(\d+)',text)
+    rx,tx,fwd,drop=map(int,m.groups()) if m else (0,0,0,0)
+    m=re.search(r'bytes-rx=(\d+) bytes-tx=(\d+)',text)
+    brx,btx=map(int,m.groups()) if m else (0,0)
+    return dict(uptime=uptime,peers=peers,routes=routes,objects=objects,agents=agents,rx=rx,tx=tx,forwarded=fwd,dropped=drop,bytes_rx=brx,bytes_tx=btx,online=node.poll() is None)
+
+def peer_list():
+    lines=send('peers',0.15); out=[]
+    for line in lines:
+        m=re.match(r'\d+\s+(\S+)\s+rtt=(\d+)\s+pred=(\d+)\s+state=(\d+)\s+(.*)',line)
+        if m: out.append(dict(id=m.group(1),rtt=int(m.group(2)),predicted_rtt=int(m.group(3)),state=int(m.group(4)),address=m.group(5)))
+    return out
+
+def route_list():
+    lines=send('routes',0.15); out=[]
+    for line in lines:
+        m=re.match(r'(\S+) via (\S+) cost=(\d+) lat=(\d+) pred=(\d+) trust=(\d+)',line)
+        if m: out.append(dict(destination=m.group(1),via=m.group(2),cost=int(m.group(3)),latency=int(m.group(4)),predicted=int(m.group(5)),trust=int(m.group(6))))
+    return out
+
+ALLOWED={'peers','routes','dht','objects','agents','id','stats','help','quit','exit'}
+def command(c):
+    c=c.strip()
+    verb=c.split(None,1)[0].lower() if c else ''
+    if verb in {'send','store','causal','get','agent','connect'}:
+        return send(c,0.2)
+    if verb in ALLOWED:
+        return send(c,0.15)
+    return ['rejected: command not allowed by browser bridge']
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*args): pass
+    def headers(self,code=200,ctype='application/json'):
+        self.send_response(code); self.send_header('Content-Type',ctype); self.send_header('Cache-Control','no-store'); self.end_headers()
+    def do_GET(self):
+        if self.path in ('/','/index.html'):
+            try: data=UI.read_bytes()
+            except: self.headers(404,'text/plain'); self.wfile.write(b'UI not found'); return
+            self.headers(200,'text/html; charset=utf-8'); self.wfile.write(data); return
+        if self.path=='/api/status': data=stats()
+        elif self.path=='/api/peers': data=peer_list()
+        elif self.path=='/api/routes': data=route_list()
+        elif self.path=='/api/log':
+            with lock: data=output[-100:]
+        else: self.headers(404); self.wfile.write(b'{"error":"not found"}'); return
+        self.headers(); self.wfile.write(json.dumps(data).encode())
+    def do_POST(self):
+        if self.path!='/api/command': self.headers(404); self.wfile.write(b'{"error":"not found"}'); return
+        n=int(self.headers_in.get('Content-Length','0'))
+        try: body=json.loads(self.rfile.read(n)); c=str(body.get('command',''))
+        except Exception: self.headers(400); self.wfile.write(b'{"error":"bad json"}'); return
+        self.headers(); self.wfile.write(json.dumps({'output':command(c)}).encode())
+
+srv=ThreadingHTTPServer((HOST,PORT),Handler)
+print(f'AETHER browser bridge: http://{HOST}:{PORT}/')
+try: srv.serve_forever()
+except KeyboardInterrupt: pass
+finally:
+    try: node.stdin.write('quit\n'); node.stdin.flush()
+    except: pass
+    try: node.wait(timeout=2)
+    except: node.kill()

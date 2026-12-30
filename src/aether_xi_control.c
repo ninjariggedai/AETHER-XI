@@ -1,0 +1,2397 @@
+#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
+
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <netdb.h>
+#include <poll.h>
+#include <signal.h>
+#include <sodium.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <time.h>
+#include <unistd.h>
+
+/* -------------------------------------------------------------------------- */
+/* Constants                                                                  */
+/* -------------------------------------------------------------------------- */
+
+#define AETHER_MAGIC                0x41455458u   /* AETX */
+#define AETHER_VERSION              0x0200u
+
+#define AETHER_FLAG_ENCRYPTED       (1u << 0)
+#define AETHER_FLAG_SIGNED          (1u << 1)
+#define AETHER_FLAG_ACK_REQUEST     (1u << 2)
+#define AETHER_FLAG_BROADCAST       (1u << 4)
+#define AETHER_FLAG_CAUSAL          (1u << 6)
+#define AETHER_FLAG_HOLO            (1u << 7)
+#define AETHER_FLAG_AGENT           (1u << 8)
+#define AETHER_FLAG_HYPER_FRAME     (1u << 31)
+
+#define AETHER_MAX_PEERS            512
+#define AETHER_MAX_ROUTES           8192
+#define AETHER_MAX_OBJECTS          16384
+#define AETHER_MAX_SEEN             65536
+#define AETHER_MAX_AGENTS           256
+#define AETHER_MAX_FRAME            (2u * 1024u * 1024u)
+#define AETHER_MAX_PAYLOAD          (AETHER_MAX_FRAME - 256u)
+#define AETHER_RX_INIT              16384
+
+/* DHT (Kademlia-style) peer discovery — see "DHT" section below. Bucket
+ * count is 8 bits per byte of node id (32 bytes = 256 buckets), matching
+ * standard Kademlia's "one bucket per bit of the key space" layout. */
+#define AETHER_DHT_K                 8     /* contacts kept per bucket */
+#define AETHER_DHT_BUCKETS           256   /* = AETHER_NODE_ID_SIZE * 8 bits */
+#define AETHER_DHT_ALPHA              3    /* contacts queried per bootstrap round */
+#define AETHER_DHT_MAX_RESULTS        8    /* contacts returned per FIND_NODE reply */
+#define AETHER_DHT_BOOTSTRAP_MS   30000ULL /* how often we run a discovery round */
+
+#define AETHER_NODE_ID_SIZE         crypto_sign_PUBLICKEYBYTES
+#define AETHER_SIGN_SECRET_SIZE     crypto_sign_SECRETKEYBYTES
+#define AETHER_SIGNATURE_SIZE       crypto_sign_BYTES
+#define AETHER_SESSION_KEY_SIZE     crypto_aead_chacha20poly1305_ietf_KEYBYTES
+#define AETHER_NONCE_SIZE           crypto_aead_chacha20poly1305_ietf_NPUBBYTES
+#define AETHER_AEAD_TAG_SIZE        crypto_aead_chacha20poly1305_ietf_ABYTES
+#define AETHER_HASH_SIZE            32
+#define AETHER_EPHEMERAL_PUBLIC     crypto_kx_PUBLICKEYBYTES
+#define AETHER_EPHEMERAL_SECRET     crypto_kx_SECRETKEYBYTES
+#define AETHER_MLKEM_CT_SIZE        1088
+
+#define AETHER_DEFAULT_TTL          64
+#define AETHER_HEARTBEAT_MS         8000ULL
+#define AETHER_PEER_TIMEOUT_MS      45000ULL
+#define AETHER_ROUTE_TIMEOUT_MS     120000ULL
+#define AETHER_MAINTENANCE_MS       500ULL
+#define AETHER_CONNECT_TIMEOUT_MS   10000ULL   /* runtime async connect() gives up after this */
+#define AETHER_ROUTE_GOSSIP_MS      3000ULL
+#define AETHER_RATE_LIMIT           2048
+#define AETHER_LIGHTCONE_TOLERANCE  5000ULL
+
+#define AETHER_IDENTITY_DIR         ".aether"
+/* No single AETHER_IDENTITY_FILE anymore — see main(): the identity path is
+ * scoped per-instance (by listen port, or AETHER_IDENTITY_FILE env override)
+ * so that running two node instances from the same working directory
+ * doesn't silently load the same keypair for both. */
+#define AETHER_HISTORY_DEPTH        64
+
+/* -------------------------------------------------------------------------- */
+/* Frame types                                                                */
+/* -------------------------------------------------------------------------- */
+
+typedef enum {
+    AETHER_HELLO = 1,
+    AETHER_HELLO_REPLY,
+    AETHER_AUTH,
+    AETHER_AUTH_OK,
+    AETHER_PING,
+    AETHER_PONG,
+    AETHER_DATA,
+    AETHER_ACK,
+    AETHER_ROUTE,
+    AETHER_LIGHTCONE_ADV,
+    AETHER_CAUSAL_PUT,
+    AETHER_HOLO_FRAGMENT,
+    AETHER_AGENT_MIGRATE,
+    AETHER_BYE,
+    AETHER_DHT_FIND_NODE,
+    AETHER_DHT_FIND_NODE_REPLY,
+    AETHER_HYPER_HANDSHAKE = 100
+} AetherFrameType;
+
+/* -------------------------------------------------------------------------- */
+/* Wire structures (packed, explicit endian conversion required)              */
+/* -------------------------------------------------------------------------- */
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t type;
+    uint32_t flags;
+    uint8_t  ttl;
+    uint8_t  priority;
+    uint64_t sequence;
+    uint64_t lightcone_deadline;
+    uint8_t  source[32];
+    uint8_t  dest[32];
+    uint8_t  causal_root[32];
+    uint32_t payload_len;
+} AetherFrame;
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t type;
+    uint32_t flags;                     /* must contain AETHER_FLAG_HYPER_FRAME */
+    uint64_t lightcone_deadline;
+    uint8_t  lattice_ciphertext[AETHER_MLKEM_CT_SIZE];
+    uint8_t  history_poly_digest[32];
+    uint8_t  classical_ephemeral[32];
+    uint32_t payload_len;
+} AetherHyperFrame;
+
+_Static_assert(sizeof(AetherFrame) == 130, "AetherFrame size mismatch");
+_Static_assert(sizeof(AetherHyperFrame) == 4+2+2+4+8+1088+32+32+4, "AetherHyperFrame size mismatch");
+
+/* -------------------------------------------------------------------------- */
+/* Utilities                                                                  */
+/* -------------------------------------------------------------------------- */
+
+static volatile sig_atomic_t g_stop = 0;
+
+static uint64_t aether_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+}
+
+static uint64_t aether_wall_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+}
+
+static uint64_t aether_htonll(uint64_t v)
+{
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    return ((uint64_t)htonl((uint32_t)(v & 0xffffffffULL)) << 32) |
+            htonl((uint32_t)(v >> 32));
+#else
+    return v;
+#endif
+}
+
+static uint64_t aether_ntohll(uint64_t v)
+{
+    return aether_htonll(v);
+}
+
+static void aether_hex(const uint8_t *in, size_t len, char *out, size_t outsz)
+{
+    static const char t[] = "0123456789abcdef";
+    if (outsz < len * 2 + 1) {
+        if (outsz) out[0] = 0;
+        return;
+    }
+    for (size_t i = 0; i < len; i++) {
+        out[i * 2]     = t[in[i] >> 4];
+        out[i * 2 + 1] = t[in[i] & 0x0f];
+    }
+    out[len * 2] = 0;
+}
+
+static void aether_signal_handler(int s)
+{
+    (void)s;
+    g_stop = 1;
+}
+
+/* Causal fold – BLAKE2b chain */
+static void aether_causal_fold(uint8_t root[32], const uint8_t *data, size_t len)
+{
+    crypto_generichash_state st;
+    crypto_generichash_init(&st, NULL, 0, 32);
+    crypto_generichash_update(&st, root, 32);
+    crypto_generichash_update(&st, data, len);
+    crypto_generichash_final(&st, root, 32);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Identity                                                                   */
+/* -------------------------------------------------------------------------- */
+
+typedef struct {
+    uint8_t public_key[AETHER_NODE_ID_SIZE];
+    uint8_t secret_key[AETHER_SIGN_SECRET_SIZE];
+    uint8_t history_root[AETHER_HASH_SIZE];
+    uint8_t history[AETHER_HISTORY_DEPTH][AETHER_HASH_SIZE];
+    size_t  history_len;
+} AetherIdentity;
+
+static void aether_history_fold(AetherIdentity *id, const uint8_t *event, size_t elen)
+{
+    aether_causal_fold(id->history_root, event, elen);
+    if (id->history_len < AETHER_HISTORY_DEPTH) {
+        memcpy(id->history[id->history_len++], id->history_root, AETHER_HASH_SIZE);
+    } else {
+        memmove(id->history, id->history + 1,
+                (AETHER_HISTORY_DEPTH - 1) * AETHER_HASH_SIZE);
+        memcpy(id->history[AETHER_HISTORY_DEPTH - 1], id->history_root, AETHER_HASH_SIZE);
+    }
+}
+
+static int aether_identity_save(const AetherIdentity *id, const char *path)
+{
+    if (mkdir(AETHER_IDENTITY_DIR, 0700) < 0 && errno != EEXIST)
+        return -1;
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0)
+        return -1;
+    ssize_t w = write(fd, id, sizeof(*id));
+    close(fd);
+    return w == (ssize_t)sizeof(*id) ? 0 : -1;
+}
+
+static int aether_identity_load(AetherIdentity *id, const char *path)
+{
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    ssize_t r = read(fd, id, sizeof(*id));
+    close(fd);
+    return r == (ssize_t)sizeof(*id) ? 0 : -1;
+}
+
+static int aether_identity_init(AetherIdentity *id, const char *path)
+{
+    if (aether_identity_load(id, path) == 0)
+        return 0;
+    memset(id, 0, sizeof(*id));
+    crypto_sign_keypair(id->public_key, id->secret_key);
+    crypto_generichash(id->history_root, 32, id->public_key, AETHER_NODE_ID_SIZE, NULL, 0);
+    return aether_identity_save(id, path);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Message ID / Seen cache                                                    */
+/* -------------------------------------------------------------------------- */
+
+typedef struct {
+    uint8_t bytes[16];
+} AetherMessageID;
+
+static void aether_message_id_generate(AetherMessageID *id)
+{
+    randombytes_buf(id->bytes, sizeof(id->bytes));
+}
+
+static bool aether_message_id_equal(const AetherMessageID *a, const AetherMessageID *b)
+{
+    return sodium_memcmp(a->bytes, b->bytes, 16) == 0;
+}
+
+typedef struct {
+    AetherMessageID id;
+    uint64_t timestamp_ms;
+} AetherSeenEntry;
+
+/* -------------------------------------------------------------------------- */
+/* Session                                                                    */
+/* -------------------------------------------------------------------------- */
+
+typedef struct {
+    uint8_t tx_key[AETHER_SESSION_KEY_SIZE];
+    uint8_t rx_key[AETHER_SESSION_KEY_SIZE];
+    uint8_t ratchet[AETHER_HASH_SIZE];
+    uint64_t tx_sequence;
+    uint64_t rx_sequence;
+    bool established;
+} AetherSession;
+
+/* -------------------------------------------------------------------------- */
+/* Peer                                                                       */
+/* -------------------------------------------------------------------------- */
+
+typedef enum {
+    PEER_NEW = 0,
+    PEER_HELLO_SENT,
+    PEER_HELLO_RECEIVED,
+    PEER_AUTHENTICATED,
+    PEER_ESTABLISHED
+} AetherPeerState;
+
+typedef struct {
+    int fd;
+    char address[160];
+    uint8_t node_id[AETHER_NODE_ID_SIZE];
+    bool identified;
+    AetherPeerState state;
+    AetherSession session;
+
+    uint8_t ephemeral_public[AETHER_EPHEMERAL_PUBLIC];
+    uint8_t ephemeral_secret[AETHER_EPHEMERAL_SECRET];
+    uint8_t remote_ephemeral[AETHER_EPHEMERAL_PUBLIC];
+    uint8_t remote_history_root[AETHER_HASH_SIZE];
+    uint8_t local_hello_history_root[AETHER_HASH_SIZE]; /* see aether_send_hello / aether_send_auth:
+        n->identity.history_root advances (via aether_history_fold) after every frame send,
+        including the HELLO itself — so by the time AUTH is signed, the live value has already
+        moved past what was actually advertised in HELLO. Freeze it here at HELLO-send time and
+        sign/verify AUTH against this instead of the live (already-mutated) identity field. */
+
+    uint64_t last_seen_ms;
+    uint64_t last_ping_ms;
+    uint64_t ping_sent_ms;
+    uint32_t rtt_ms;
+    uint32_t predicted_rtt_ms;
+
+    uint64_t frames_this_second;
+    uint64_t rate_window_ms;
+
+    uint8_t *rx;
+    size_t rx_len;
+    size_t rx_cap;
+} AetherPeer;
+
+/* -------------------------------------------------------------------------- */
+/* Route / Object / Agent                                                     */
+/* -------------------------------------------------------------------------- */
+
+typedef struct {
+    uint8_t destination[AETHER_NODE_ID_SIZE];
+    uint8_t via[AETHER_NODE_ID_SIZE];
+    uint32_t cost;
+    uint32_t latency;
+    uint32_t predicted_latency;
+    uint64_t lightcone_horizon;
+    uint64_t valid_from_ms;      /* contact window start (spacetime) */
+    uint64_t valid_until_ms;     /* contact window end   (spacetime) */
+    uint64_t last_update_ms;
+    uint8_t trust;
+} AetherRoute;
+
+typedef struct {
+    uint8_t content_hash[AETHER_HASH_SIZE];
+    uint8_t causal_root[AETHER_HASH_SIZE];
+    uint64_t lightcone_ms;
+    uint8_t reconstruction_threshold;
+    uint8_t capability[32];
+    uint8_t *data;
+    size_t length;
+    uint64_t created_ms;
+    uint64_t last_access_ms;
+    uint32_t references;
+    uint8_t fragment_count;
+    uint8_t *fragments[16];
+    size_t fragment_lens[16];
+} AetherCausalCapsule;
+
+typedef struct {
+    uint8_t id[AETHER_HASH_SIZE];
+    uint8_t owner[AETHER_NODE_ID_SIZE];
+    uint8_t code_hash[AETHER_HASH_SIZE];
+    uint8_t capability[32];
+    uint64_t last_active_ms;
+    bool mobile;
+    bool active;
+} AetherAgent;
+
+/* Tracks a non-blocking outbound connect() that hasn't resolved yet. */
+typedef struct {
+    int fd;
+    char host[128];
+    char port[16];
+    uint64_t started_ms;
+} AetherPendingConnect;
+
+/* -------------------------------------------------------------------------- */
+/* DHT (Kademlia-style discovery)                                             */
+/* -------------------------------------------------------------------------- */
+/*
+ * Goal: replace the static peer list as the *only* way to find peers.
+ * Static peers still matter — you need at least one reachable address to
+ * bootstrap from, same as any DHT — but once connected to anyone, this
+ * layer lets the node discover the rest of the network from there instead
+ * of needing every peer's address hardcoded.
+ *
+ * Design notes (deliberately scoped down from a full production Kademlia):
+ *   - Key space is the existing 32-byte Ed25519 node id — already
+ *     uniformly distributed and already cryptographically bound to an
+ *     identity, so no separate DHT id scheme is needed.
+ *   - Standard k-buckets indexed by XOR-distance bit-length, k=8.
+ *   - FIND_NODE / FIND_NODE_REPLY are the only two new wire messages.
+ *   - Bootstrap runs periodically (AETHER_DHT_BOOTSTRAP_MS) rather than as
+ *     a blocking recursive lookup: each round, query ALPHA known contacts
+ *     closest to our own id, merge whatever comes back into our buckets,
+ *     and opportunistically async-connect to newly-discovered contacts we
+ *     don't already have a live peer connection to. This fits the existing
+ *     single-threaded poll loop far more naturally than a classic
+ *     synchronous "recurse until converged" lookup would.
+ *   - Known simplification vs. textbook Kademlia: bucket eviction on a full
+ *     bucket replaces the least-recently-seen entry outright, rather than
+ *     first pinging it and only evicting on no response. Good enough for a
+ *     first working version; worth hardening once this is under real
+ *     network churn.
+ *   - Not addressed here: Sybil resistance. Anyone can mint a fresh Ed25519
+ *     keypair for near-zero cost and flood buckets near a target id — a
+ *     real concern for a public DHT, deliberately out of scope for this
+ *     pass (would need proof-of-work identities, stake, or a web-of-trust
+ *     layer on top).
+ */
+
+typedef struct {
+    uint8_t node_id[AETHER_NODE_ID_SIZE];
+    char address[160];      /* "host:port", same format as AetherPeer.address */
+    uint64_t last_seen_ms;
+} AetherDHTContact;
+
+typedef struct {
+    AetherDHTContact contacts[AETHER_DHT_K];
+    size_t count;
+} AetherDHTBucket;
+
+/* -------------------------------------------------------------------------- */
+/* Node                                                                       */
+/* -------------------------------------------------------------------------- */
+
+typedef struct {
+    AetherIdentity identity;
+    int listen_fd;
+    uint16_t listen_port; /* our own listening port, advertised in HELLO so peers we
+                            * *accepted* (not dialed) can still be dialed back by others —
+                            * the inbound connection's source port is ephemeral and useless
+                            * for that. */
+    atomic_bool running;
+    uint64_t sequence;
+    uint64_t started_ms;
+
+    AetherPeer peers[AETHER_MAX_PEERS];
+    size_t peer_count;
+
+    /* Outbound TCP connects in progress (non-blocking connect() started but
+     * not yet resolved to established/failed). Runtime "connect" commands
+     * land here instead of blocking the whole node's poll loop — see
+     * aether_connect_peer_async(). Startup peers still use the simple
+     * blocking path since nothing else needs servicing at that point. */
+    AetherPendingConnect pending_connects[AETHER_MAX_PEERS];
+    size_t pending_connect_count;
+
+    AetherRoute routes[AETHER_MAX_ROUTES];
+    size_t route_count;
+
+    AetherSeenEntry seen[AETHER_MAX_SEEN];
+    size_t seen_count;
+    size_t seen_cursor;
+
+    AetherCausalCapsule objects[AETHER_MAX_OBJECTS];
+    size_t object_count;
+
+    AetherAgent agents[AETHER_MAX_AGENTS];
+    size_t agent_count;
+
+    AetherDHTBucket dht_buckets[AETHER_DHT_BUCKETS];
+    uint64_t dht_last_bootstrap_ms;
+
+    uint64_t frames_rx;
+    uint64_t frames_tx;
+    uint64_t frames_forwarded;
+    uint64_t frames_dropped;
+    uint64_t bytes_rx;
+    uint64_t bytes_tx;
+    uint64_t last_route_gossip_ms;
+} AetherNode;
+
+/* Forward declaration: defined later (near aether_connect_peer), but the
+ * DHT bootstrap round (defined earlier in the file, alongside other
+ * peer-management logic) needs to call it to opportunistically dial newly
+ * discovered contacts. */
+static int aether_connect_peer_async(AetherNode *n, const char *host, const char *port);
+
+/* -------------------------------------------------------------------------- */
+/* Socket helpers                                                             */
+/* -------------------------------------------------------------------------- */
+
+static int aether_set_nonblocking(int fd)
+{
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0)
+        return -1;
+    return fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+}
+
+static int aether_send_all(int fd, const uint8_t *data, size_t length)
+{
+    while (length) {
+        ssize_t s = send(fd, data, length, MSG_NOSIGNAL);
+        if (s < 0) {
+            if (errno == EINTR)
+                continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+                continue;
+            return -1;
+        }
+        if (s == 0)
+            return -1;
+        data += s;
+        length -= (size_t)s;
+    }
+    return 0;
+}
+
+static bool aether_peer_rate_allowed(AetherPeer *p)
+{
+    uint64_t now = aether_now_ms();
+    if (now - p->rate_window_ms >= 1000) {
+        p->rate_window_ms = now;
+        p->frames_this_second = 0;
+    }
+    if (p->frames_this_second >= AETHER_RATE_LIMIT)
+        return false;
+    p->frames_this_second++;
+    return true;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Routing                                                                    */
+/* -------------------------------------------------------------------------- */
+
+static void aether_route_update(AetherNode *n,
+                                const uint8_t dest[AETHER_NODE_ID_SIZE],
+                                const uint8_t via[AETHER_NODE_ID_SIZE],
+                                uint32_t cost, uint32_t latency,
+                                uint32_t pred, uint64_t horizon, uint8_t trust,
+                                uint64_t valid_from, uint64_t valid_until)
+{
+    if (sodium_memcmp(dest, n->identity.public_key, AETHER_NODE_ID_SIZE) == 0)
+        return;
+
+    uint64_t now = aether_now_ms();
+    uint64_t wall = aether_wall_ms();
+    if (valid_from == 0)
+        valid_from = wall;
+    if (valid_until == 0)
+        valid_until = horizon ? horizon : (wall + AETHER_ROUTE_TIMEOUT_MS);
+
+    for (size_t i = 0; i < n->route_count; i++) {
+        AetherRoute *r = &n->routes[i];
+        if (sodium_memcmp(r->destination, dest, AETHER_NODE_ID_SIZE) == 0 &&
+            sodium_memcmp(r->via, via, AETHER_NODE_ID_SIZE) == 0) {
+            /* update same via – keep best predicted arrival window */
+            if (cost < r->cost || pred < r->predicted_latency ||
+                now - r->last_update_ms > AETHER_ROUTE_TIMEOUT_MS / 2) {
+                r->cost = cost;
+                r->latency = latency;
+                r->predicted_latency = pred;
+                r->lightcone_horizon = horizon;
+                r->valid_from_ms = valid_from;
+                r->valid_until_ms = valid_until;
+                r->trust = trust;
+                r->last_update_ms = now;
+            }
+            return;
+        }
+        if (sodium_memcmp(r->destination, dest, AETHER_NODE_ID_SIZE) == 0) {
+            /* different via – keep if better earliest arrival */
+            uint64_t old_arr = wall + r->predicted_latency;
+            uint64_t new_arr = wall + pred;
+            if (new_arr < old_arr || trust > r->trust) {
+                memcpy(r->via, via, AETHER_NODE_ID_SIZE);
+                r->cost = cost;
+                r->latency = latency;
+                r->predicted_latency = pred;
+                r->lightcone_horizon = horizon;
+                r->valid_from_ms = valid_from;
+                r->valid_until_ms = valid_until;
+                r->trust = trust;
+                r->last_update_ms = now;
+            }
+            return;
+        }
+    }
+    if (n->route_count >= AETHER_MAX_ROUTES)
+        return;
+    AetherRoute *r = &n->routes[n->route_count++];
+    memcpy(r->destination, dest, AETHER_NODE_ID_SIZE);
+    memcpy(r->via, via, AETHER_NODE_ID_SIZE);
+    r->cost = cost;
+    r->latency = latency;
+    r->predicted_latency = pred;
+    r->lightcone_horizon = horizon;
+    r->valid_from_ms = valid_from;
+    r->valid_until_ms = valid_until;
+    r->trust = trust;
+    r->last_update_ms = now;
+}
+
+/* -------------------------------------------------------------------------- */
+/* DHT: bucket index, insert, closest-N query                                 */
+/* -------------------------------------------------------------------------- */
+
+/* Bucket index = position of the highest differing bit between a and b
+ * (standard Kademlia XOR-metric bucketing: closer ids share more leading
+ * bits and land in higher-numbered buckets). */
+static size_t aether_dht_bucket_index(const uint8_t a[AETHER_NODE_ID_SIZE],
+                                       const uint8_t b[AETHER_NODE_ID_SIZE])
+{
+    for (size_t i = 0; i < AETHER_NODE_ID_SIZE; i++) {
+        uint8_t x = a[i] ^ b[i];
+        if (x == 0)
+            continue;
+        size_t bit = 0;
+        while (!(x & 0x80)) { x = (uint8_t)(x << 1); bit++; }
+        return i * 8 + bit;
+    }
+    return AETHER_DHT_BUCKETS - 1; /* identical ids — shouldn't happen (we never insert ourselves) */
+}
+
+/* XOR-distance comparison for sorting candidates by closeness to target.
+ * Returns <0 if id_a is closer to target than id_b, 0 if equal, >0 otherwise. */
+static int aether_dht_distance_cmp(const uint8_t id_a[AETHER_NODE_ID_SIZE],
+                                    const uint8_t id_b[AETHER_NODE_ID_SIZE],
+                                    const uint8_t target[AETHER_NODE_ID_SIZE])
+{
+    for (size_t i = 0; i < AETHER_NODE_ID_SIZE; i++) {
+        uint8_t da = id_a[i] ^ target[i];
+        uint8_t db = id_b[i] ^ target[i];
+        if (da != db)
+            return (int)da - (int)db;
+    }
+    return 0;
+}
+
+static void aether_dht_insert(AetherNode *n, const uint8_t node_id[AETHER_NODE_ID_SIZE],
+                               const char *address)
+{
+    if (sodium_memcmp(node_id, n->identity.public_key, AETHER_NODE_ID_SIZE) == 0)
+        return; /* never store ourselves */
+
+    size_t idx = aether_dht_bucket_index(n->identity.public_key, node_id);
+    AetherDHTBucket *b = &n->dht_buckets[idx];
+    uint64_t now = aether_now_ms();
+
+    for (size_t i = 0; i < b->count; i++) {
+        if (sodium_memcmp(b->contacts[i].node_id, node_id, AETHER_NODE_ID_SIZE) == 0) {
+            if (address && address[0])
+                snprintf(b->contacts[i].address, sizeof(b->contacts[i].address), "%s", address);
+            b->contacts[i].last_seen_ms = now;
+            return;
+        }
+    }
+
+    AetherDHTContact *c;
+    if (b->count < AETHER_DHT_K) {
+        c = &b->contacts[b->count++];
+    } else {
+        /* Bucket full: evict least-recently-seen. A textbook Kademlia
+         * implementation pings that contact first and only evicts if it
+         * fails to respond (protects long-lived good contacts from being
+         * displaced by a burst of new, possibly Sybil, ones). Simplified
+         * here — see design note above the DHT section. */
+        size_t oldest = 0;
+        for (size_t i = 1; i < b->count; i++)
+            if (b->contacts[i].last_seen_ms < b->contacts[oldest].last_seen_ms)
+                oldest = i;
+        c = &b->contacts[oldest];
+    }
+    memcpy(c->node_id, node_id, AETHER_NODE_ID_SIZE);
+    snprintf(c->address, sizeof(c->address), "%s", address ? address : "");
+    c->last_seen_ms = now;
+}
+
+/* Collects up to max_out contacts closest to target across all buckets,
+ * sorted nearest-first. Returns the number written to out. */
+static size_t aether_dht_closest(AetherNode *n, const uint8_t target[AETHER_NODE_ID_SIZE],
+                                  AetherDHTContact *out, size_t max_out)
+{
+    size_t count = 0;
+    for (size_t bi = 0; bi < AETHER_DHT_BUCKETS; bi++) {
+        AetherDHTBucket *b = &n->dht_buckets[bi];
+        for (size_t ci = 0; ci < b->count; ci++) {
+            AetherDHTContact *cand = &b->contacts[ci];
+            if (count < max_out) {
+                out[count] = *cand;
+                size_t k = count++;
+                while (k > 0 && aether_dht_distance_cmp(out[k].node_id, out[k - 1].node_id, target) < 0) {
+                    AetherDHTContact tmp = out[k]; out[k] = out[k - 1]; out[k - 1] = tmp; k--;
+                }
+            } else if (aether_dht_distance_cmp(cand->node_id, out[max_out - 1].node_id, target) < 0) {
+                out[max_out - 1] = *cand;
+                size_t k = max_out - 1;
+                while (k > 0 && aether_dht_distance_cmp(out[k].node_id, out[k - 1].node_id, target) < 0) {
+                    AetherDHTContact tmp = out[k]; out[k] = out[k - 1]; out[k - 1] = tmp; k--;
+                }
+            }
+        }
+    }
+    return count;
+}
+
+/* Splits "host:port" (as produced by aether_node_add_peer via getnameinfo)
+ * back into separate host/port strings. Known limitation: uses the last
+ * colon as the separator, which is ambiguous for bare (unbracketed) IPv6
+ * addresses — a pre-existing format choice in this codebase, not
+ * introduced here. Fine for the common IPv4/hostname case; would need
+ * proper "[ipv6]:port" bracketing to be correct for IPv6 peers. */
+static void aether_split_host_port(const char *combined, char *host, size_t hostlen,
+                                    char *port, size_t portlen)
+{
+    const char *colon = strrchr(combined, ':');
+    if (!colon) {
+        snprintf(host, hostlen, "%s", combined);
+        snprintf(port, portlen, "0");
+        return;
+    }
+    size_t hlen = (size_t)(colon - combined);
+    if (hlen >= hostlen)
+        hlen = hostlen - 1;
+    memcpy(host, combined, hlen);
+    host[hlen] = '\0';
+    snprintf(port, portlen, "%s", colon + 1);
+}
+
+/* Builds the address other nodes should use to dial this peer back.
+ * The connection's own source address always has the right *host*, but for
+ * a peer we accepted (not one we dialed), the port in that address is an
+ * ephemeral outbound port on their side — not their listener. If they told
+ * us their real listen_port in HELLO, use host+listen_port instead; else
+ * fall back to the raw connection address (best effort — e.g. talking to
+ * an older peer that hasn't sent one). */
+static void aether_dht_dial_address(const char *conn_address, uint16_t listen_port,
+                                     char *out, size_t out_len)
+{
+    if (!listen_port) {
+        snprintf(out, out_len, "%s", conn_address);
+        return;
+    }
+    char host[128], port[16];
+    aether_split_host_port(conn_address, host, sizeof(host), port, sizeof(port));
+    snprintf(out, out_len, "%s:%u", host, (unsigned)listen_port);
+}
+
+/*
+ * Spacetime route lookup (CGR-lite):
+ * Choose the via that yields the earliest projected arrival while
+ * still satisfying the message light-cone deadline and the contact window.
+ */
+static AetherPeer *aether_route_lookup(AetherNode *n,
+                                       const uint8_t dest[AETHER_NODE_ID_SIZE],
+                                       uint64_t msg_deadline_ms)
+{
+    uint64_t now_mono = aether_now_ms();
+    uint64_t now_wall = aether_wall_ms();
+    AetherRoute *best = NULL;
+    uint64_t best_arrival = UINT64_MAX;
+
+    for (size_t i = 0; i < n->route_count; i++) {
+        AetherRoute *r = &n->routes[i];
+        if (now_mono - r->last_update_ms > AETHER_ROUTE_TIMEOUT_MS)
+            continue;
+        if (sodium_memcmp(r->destination, dest, AETHER_NODE_ID_SIZE) != 0)
+            continue;
+
+        /* contact window must cover projected transmission */
+        if (now_wall < r->valid_from_ms)
+            continue;
+        if (r->valid_until_ms && now_wall > r->valid_until_ms)
+            continue;
+
+        uint64_t arrival = now_wall + (uint64_t)r->predicted_latency;
+        if (r->valid_until_ms && arrival > r->valid_until_ms)
+            continue;
+        if (msg_deadline_ms && arrival > msg_deadline_ms + AETHER_LIGHTCONE_TOLERANCE)
+            continue;
+        if (r->lightcone_horizon && arrival > r->lightcone_horizon)
+            continue;
+
+        if (arrival < best_arrival ||
+            (arrival == best_arrival && best && r->trust > best->trust)) {
+            best_arrival = arrival;
+            best = r;
+        }
+    }
+    if (!best)
+        return NULL;
+    for (size_t i = 0; i < n->peer_count; i++) {
+        AetherPeer *p = &n->peers[i];
+        if (p->identified &&
+            sodium_memcmp(p->node_id, best->via, AETHER_NODE_ID_SIZE) == 0)
+            return p;
+    }
+    return NULL;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Seen / Objects / Agents                                                    */
+/* -------------------------------------------------------------------------- */
+
+static bool aether_seen_before(AetherNode *n, const AetherMessageID *id)
+{
+    for (size_t i = 0; i < n->seen_count; i++)
+        if (aether_message_id_equal(&n->seen[i].id, id))
+            return true;
+
+    uint64_t now = aether_now_ms();
+    if (n->seen_count < AETHER_MAX_SEEN) {
+        n->seen[n->seen_count].id = *id;
+        n->seen[n->seen_count].timestamp_ms = now;
+        n->seen_count++;
+    } else {
+        n->seen[n->seen_cursor].id = *id;
+        n->seen[n->seen_cursor].timestamp_ms = now;
+        n->seen_cursor = (n->seen_cursor + 1) % AETHER_MAX_SEEN;
+    }
+    return false;
+}
+
+static void aether_object_hash(const uint8_t *data, size_t len, uint8_t hash[AETHER_HASH_SIZE])
+{
+    crypto_generichash(hash, AETHER_HASH_SIZE, data, len, NULL, 0);
+}
+
+static AetherCausalCapsule *aether_capsule_find(AetherNode *n, const uint8_t hash[AETHER_HASH_SIZE])
+{
+    for (size_t i = 0; i < n->object_count; i++) {
+        if (sodium_memcmp(n->objects[i].content_hash, hash, AETHER_HASH_SIZE) == 0) {
+            n->objects[i].last_access_ms = aether_now_ms();
+            return &n->objects[i];
+        }
+    }
+    return NULL;
+}
+
+static AetherCausalCapsule *aether_capsule_store(AetherNode *n,
+                                                 const uint8_t *data, size_t len,
+                                                 const uint8_t *causal, uint8_t threshold,
+                                                 const uint8_t *cap)
+{
+    uint8_t hash[AETHER_HASH_SIZE];
+    aether_object_hash(data, len, hash);
+    AetherCausalCapsule *ex = aether_capsule_find(n, hash);
+    if (ex)
+        return ex;
+    if (n->object_count >= AETHER_MAX_OBJECTS)
+        return NULL;
+
+    AetherCausalCapsule *c = &n->objects[n->object_count++];
+    memset(c, 0, sizeof(*c));
+    memcpy(c->content_hash, hash, AETHER_HASH_SIZE);
+    if (causal)
+        memcpy(c->causal_root, causal, AETHER_HASH_SIZE);
+    else
+        memcpy(c->causal_root, n->identity.history_root, AETHER_HASH_SIZE);
+    c->lightcone_ms = aether_wall_ms() + 600000ULL;
+    c->reconstruction_threshold = threshold ? threshold : 1;
+    if (cap)
+        memcpy(c->capability, cap, 32);
+    c->data = malloc(len);
+    if (!c->data) {
+        n->object_count--;
+        return NULL;
+    }
+    memcpy(c->data, data, len);
+    c->length = len;
+    c->created_ms = aether_now_ms();
+    c->last_access_ms = c->created_ms;
+    c->references = 1;
+    aether_history_fold(&n->identity, hash, AETHER_HASH_SIZE);
+    return c;
+}
+
+static int aether_capsule_add_fragment(AetherCausalCapsule *c, const uint8_t *frag, size_t flen)
+{
+    if (c->fragment_count >= 16)
+        return -1;
+    c->fragments[c->fragment_count] = malloc(flen);
+    if (!c->fragments[c->fragment_count])
+        return -1;
+    memcpy(c->fragments[c->fragment_count], frag, flen);
+    c->fragment_lens[c->fragment_count] = flen;
+    c->fragment_count++;
+
+    if (c->fragment_count >= c->reconstruction_threshold && !c->data) {
+        size_t total = 0;
+        for (uint8_t i = 0; i < c->fragment_count; i++)
+            total += c->fragment_lens[i];
+        c->data = malloc(total);
+        if (!c->data)
+            return -1;
+        size_t off = 0;
+        for (uint8_t i = 0; i < c->fragment_count; i++) {
+            memcpy(c->data + off, c->fragments[i], c->fragment_lens[i]);
+            off += c->fragment_lens[i];
+        }
+        c->length = total;
+        aether_object_hash(c->data, c->length, c->content_hash);
+    }
+    return 0;
+}
+
+static AetherAgent *aether_agent_spawn(AetherNode *n, const uint8_t *code, size_t clen,
+                                       const uint8_t *cap)
+{
+    if (n->agent_count >= AETHER_MAX_AGENTS)
+        return NULL;
+    AetherAgent *a = &n->agents[n->agent_count++];
+    memset(a, 0, sizeof(*a));
+    aether_object_hash(code, clen, a->code_hash);
+    memcpy(a->id, a->code_hash, AETHER_HASH_SIZE);
+    memcpy(a->owner, n->identity.public_key, AETHER_NODE_ID_SIZE);
+    if (cap)
+        memcpy(a->capability, cap, 32);
+    a->last_active_ms = aether_now_ms();
+    a->mobile = true;
+    a->active = true;
+    return a;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Frame encode / decode                                                      */
+/* -------------------------------------------------------------------------- */
+
+static void aether_frame_init(AetherFrame *f, uint16_t type)
+{
+    memset(f, 0, sizeof(*f));
+    f->magic = AETHER_MAGIC;
+    f->version = AETHER_VERSION;
+    f->type = type;
+    f->ttl = AETHER_DEFAULT_TTL;
+    f->priority = 3;
+    f->lightcone_deadline = aether_wall_ms() + 300000ULL;
+    aether_message_id_generate((AetherMessageID *)(f->causal_root + 16)); /* reuse space temporarily */
+}
+
+static void aether_frame_encode(const AetherFrame *f, uint8_t out[sizeof(AetherFrame)])
+{
+    uint32_t magic = htonl(f->magic);
+    uint16_t version = htons(f->version);
+    uint16_t type = htons(f->type);
+    uint32_t flags = htonl(f->flags);
+    uint64_t seq = aether_htonll(f->sequence);
+    uint64_t lc = aether_htonll(f->lightcone_deadline);
+    uint32_t plen = htonl(f->payload_len);
+
+    memcpy(out + 0, &magic, 4);
+    memcpy(out + 4, &version, 2);
+    memcpy(out + 6, &type, 2);
+    memcpy(out + 8, &flags, 4);
+    out[12] = f->ttl;
+    out[13] = f->priority;
+    memcpy(out + 14, &seq, 8);
+    memcpy(out + 22, &lc, 8);
+    memcpy(out + 30, f->source, 32);
+    memcpy(out + 62, f->dest, 32);
+    memcpy(out + 94, f->causal_root, 32);
+    memcpy(out + 126, &plen, 4);
+}
+
+static int aether_frame_decode(const uint8_t in[sizeof(AetherFrame)], AetherFrame *f)
+{
+    memset(f, 0, sizeof(*f));
+    uint32_t magic, flags, plen;
+    uint16_t version, type;
+    uint64_t seq, lc;
+
+    memcpy(&magic, in + 0, 4);
+    memcpy(&version, in + 4, 2);
+    memcpy(&type, in + 6, 2);
+    memcpy(&flags, in + 8, 4);
+    memcpy(&seq, in + 14, 8);
+    memcpy(&lc, in + 22, 8);
+    memcpy(&plen, in + 126, 4);
+
+    f->magic = ntohl(magic);
+    f->version = ntohs(version);
+    f->type = ntohs(type);
+    f->flags = ntohl(flags);
+    f->ttl = in[12];
+    f->priority = in[13];
+    f->sequence = aether_ntohll(seq);
+    f->lightcone_deadline = aether_ntohll(lc);
+    memcpy(f->source, in + 30, 32);
+    memcpy(f->dest, in + 62, 32);    memcpy(f->causal_root, in + 94, 32);
+    f->payload_len = ntohl(plen);
+
+    if (f->magic != AETHER_MAGIC)
+        return -1;
+    if (f->version != AETHER_VERSION)
+        return -1;
+    if (f->payload_len > AETHER_MAX_PAYLOAD)
+        return -1;
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Session key derivation (classical hybrid path)                             */
+/* -------------------------------------------------------------------------- */
+
+static int aether_peer_derive_session(AetherPeer *p, bool initiator)
+{
+    uint8_t shared[crypto_scalarmult_BYTES];
+    if (crypto_scalarmult(shared, p->ephemeral_secret, p->remote_ephemeral) != 0)
+        return -1;
+
+    uint8_t buf[sizeof(shared) + 1 + AETHER_HASH_SIZE];
+    memcpy(buf, shared, sizeof(shared));
+    buf[sizeof(shared)] = initiator ? 0x01 : 0x02;
+    memcpy(buf + sizeof(shared) + 1, p->session.ratchet, AETHER_HASH_SIZE);
+
+    uint8_t txh[AETHER_HASH_SIZE], rxh[AETHER_HASH_SIZE];
+    crypto_generichash(txh, 32, buf, sizeof(buf), NULL, 0);
+    buf[sizeof(shared)] = initiator ? 0x02 : 0x01;
+    crypto_generichash(rxh, 32, buf, sizeof(buf), NULL, 0);
+
+    memcpy(p->session.tx_key, txh, AETHER_SESSION_KEY_SIZE);
+    memcpy(p->session.rx_key, rxh, AETHER_SESSION_KEY_SIZE);
+    crypto_generichash(p->session.ratchet, 32, txh, 32, NULL, 0);
+    p->session.established = true;
+
+    sodium_memzero(shared, sizeof(shared));
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Send path                                                                  */
+/* -------------------------------------------------------------------------- */
+
+static int aether_peer_send_frame(AetherNode *n, AetherPeer *p,
+                                  AetherFrame *f, const uint8_t *payload)
+{
+    uint8_t header[sizeof(AetherFrame)];
+    f->sequence = ++n->sequence;
+    memcpy(f->causal_root, n->identity.history_root, AETHER_HASH_SIZE);
+
+    uint32_t plain_len = f->payload_len; /* original, pre-encryption length */
+    bool should_encrypt = p->session.established && plain_len &&
+        f->type != AETHER_HELLO && f->type != AETHER_HELLO_REPLY &&
+        f->type != AETHER_AUTH && f->type != AETHER_AUTH_OK &&
+        f->type != AETHER_HYPER_HANDSHAKE;
+
+    if (should_encrypt) {
+        f->flags |= AETHER_FLAG_ENCRYPTED;
+        f->payload_len = plain_len + AETHER_AEAD_TAG_SIZE;
+    }
+
+    /* Encode the header exactly ONCE, already reflecting its final on-wire
+     * state (encrypted flag + ciphertext length, if applicable). This
+     * matters: the header is used as AEAD associated data, and must be
+     * byte-identical to what the receiver reconstructs from the wire.
+     * A previous version of this function encoded the header twice — once
+     * before encryption (used as AAD) and again after (what was actually
+     * sent) — so encrypt-time AAD never matched decrypt-time AAD, and
+     * every encrypted frame with a payload failed to decrypt. Confirmed by
+     * running two live nodes against each other: AUTH/AUTH_OK (explicitly
+     * excluded from encryption, below) worked; everything else didn't. */
+    aether_frame_encode(f, header);
+
+    const uint8_t *body = payload;
+    size_t body_len = plain_len;
+    uint8_t *encrypted = NULL;
+
+    if (should_encrypt) {
+        encrypted = malloc((size_t)plain_len + AETHER_AEAD_TAG_SIZE);
+        if (!encrypted)
+            return -1;
+
+        uint8_t nonce[AETHER_NONCE_SIZE];
+        memset(nonce, 0, sizeof(nonce));
+        uint64_t seq = aether_htonll(f->sequence);
+        memcpy(nonce, &seq, 8);
+
+        unsigned long long clen = 0;
+        if (crypto_aead_chacha20poly1305_ietf_encrypt(
+                encrypted, &clen,
+                payload, plain_len,
+                header, sizeof(header),
+                NULL, nonce, p->session.tx_key) != 0) {
+            free(encrypted);
+            return -1;
+        }
+        body = encrypted;
+        body_len = clen;
+    }
+
+    int res = aether_send_all(p->fd, header, sizeof(header));
+    if (res == 0 && body_len)
+        res = aether_send_all(p->fd, body, body_len);
+
+    if (encrypted) {
+        sodium_memzero(encrypted, body_len);
+        free(encrypted);
+    }
+
+    if (res == 0) {
+        n->frames_tx++;
+        n->bytes_tx += sizeof(header) + body_len;
+        aether_history_fold(&n->identity, header, sizeof(header));
+    }
+    return res;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Handshake helpers                                                          */
+/* -------------------------------------------------------------------------- */
+
+typedef struct __attribute__((packed)) {
+    uint8_t node_id[AETHER_NODE_ID_SIZE];
+    uint8_t ephemeral[AETHER_EPHEMERAL_PUBLIC];
+    uint8_t history_root[AETHER_HASH_SIZE];
+    uint64_t timestamp;
+    uint16_t listen_port; /* network byte order; 0 if unknown/unset */
+} AetherHelloPayload;
+
+typedef struct __attribute__((packed)) {
+    uint8_t signature[AETHER_SIGNATURE_SIZE];
+} AetherAuthPayload;
+
+static int aether_send_hello(AetherNode *n, AetherPeer *p, bool reply)
+{
+    crypto_kx_keypair(p->ephemeral_public, p->ephemeral_secret);
+
+    AetherHelloPayload h;
+    memcpy(h.node_id, n->identity.public_key, AETHER_NODE_ID_SIZE);
+    memcpy(h.ephemeral, p->ephemeral_public, AETHER_EPHEMERAL_PUBLIC);
+    memcpy(h.history_root, n->identity.history_root, AETHER_HASH_SIZE);
+    memcpy(p->local_hello_history_root, n->identity.history_root, AETHER_HASH_SIZE);
+    h.timestamp = aether_htonll(aether_wall_ms());
+    h.listen_port = htons(n->listen_port);
+
+    AetherFrame f;
+    aether_frame_init(&f, reply ? AETHER_HELLO_REPLY : AETHER_HELLO);
+    memcpy(f.source, n->identity.public_key, AETHER_NODE_ID_SIZE);
+    f.payload_len = sizeof(h);
+    p->state = reply ? PEER_HELLO_RECEIVED : PEER_HELLO_SENT;
+
+    return aether_peer_send_frame(n, p, &f, (const uint8_t *)&h);
+}
+
+static int aether_send_auth(AetherNode *n, AetherPeer *p, bool ok)
+{
+    uint8_t transcript[AETHER_NODE_ID_SIZE + AETHER_EPHEMERAL_PUBLIC + AETHER_HASH_SIZE];
+    memcpy(transcript, n->identity.public_key, AETHER_NODE_ID_SIZE);
+    memcpy(transcript + AETHER_NODE_ID_SIZE, p->ephemeral_public, AETHER_EPHEMERAL_PUBLIC);
+    memcpy(transcript + AETHER_NODE_ID_SIZE + AETHER_EPHEMERAL_PUBLIC,
+           p->local_hello_history_root, AETHER_HASH_SIZE);
+
+    AetherAuthPayload a;
+    unsigned long long slen = 0;
+    crypto_sign_detached(a.signature, &slen, transcript, sizeof(transcript),
+                         n->identity.secret_key);
+
+    AetherFrame f;
+    aether_frame_init(&f, ok ? AETHER_AUTH_OK : AETHER_AUTH);
+    memcpy(f.source, n->identity.public_key, AETHER_NODE_ID_SIZE);
+    f.payload_len = sizeof(a);
+
+    return aether_peer_send_frame(n, p, &f, (const uint8_t *)&a);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Peer lifecycle                                                             */
+/* -------------------------------------------------------------------------- */
+
+static void aether_peer_destroy(AetherPeer *p)
+{
+    if (p->fd >= 0)
+        close(p->fd);
+    free(p->rx);
+    sodium_memzero(p, sizeof(*p));
+    p->fd = -1;
+}
+
+static void aether_node_remove_peer(AetherNode *n, size_t idx)
+{
+    if (idx >= n->peer_count)
+        return;
+    AetherPeer *p = &n->peers[idx];
+    char id[17];
+    if (p->identified)
+        aether_hex(p->node_id, 8, id, sizeof(id));
+    else
+        snprintf(id, sizeof(id), "unknown");
+    printf("[disconnect] %s %s\n", id, p->address);
+    aether_peer_destroy(p);
+    if (idx != n->peer_count - 1)
+        n->peers[idx] = n->peers[n->peer_count - 1];
+    n->peer_count--;
+}
+
+static AetherPeer *aether_node_add_peer(AetherNode *n, int fd,
+                                        const struct sockaddr *addr, socklen_t alen)
+{
+    if (n->peer_count >= AETHER_MAX_PEERS) {
+        close(fd);
+        return NULL;
+    }
+    AetherPeer *p = &n->peers[n->peer_count++];
+    memset(p, 0, sizeof(*p));
+    p->fd = fd;
+    p->rx_cap = AETHER_RX_INIT;
+    p->rx = malloc(p->rx_cap);
+    if (!p->rx) {
+        close(fd);
+        n->peer_count--;
+        return NULL;
+    }
+    p->last_seen_ms = aether_now_ms();
+    p->rate_window_ms = p->last_seen_ms;
+
+    char host[128], serv[32];
+    if (getnameinfo(addr, alen, host, sizeof(host), serv, sizeof(serv),
+                    NI_NUMERICHOST | NI_NUMERICSERV) == 0)
+        snprintf(p->address, sizeof(p->address), "%s:%s", host, serv);
+    else
+        snprintf(p->address, sizeof(p->address), "fd:%d", fd);
+    return p;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Forwarding                                                                 */
+/* -------------------------------------------------------------------------- */
+
+static void aether_forward_frame(AetherNode *n, AetherPeer *in,
+                                 AetherFrame *f, const uint8_t *payload)
+{
+    if (f->ttl <= 1) {
+        n->frames_dropped++;
+        return;
+    }
+    f->ttl--;
+
+    uint64_t now = aether_wall_ms();
+    if (f->lightcone_deadline &&
+        now > f->lightcone_deadline + AETHER_LIGHTCONE_TOLERANCE) {
+        n->frames_dropped++;
+        return;
+    }
+
+    if (f->dest[0] || f->dest[1]) {
+        AetherPeer *r = aether_route_lookup(n, f->dest, f->lightcone_deadline);
+        if (r && r != in) {
+            if (aether_peer_send_frame(n, r, f, payload) == 0)
+                n->frames_forwarded++;
+            return;
+        }
+    }
+
+    for (size_t i = 0; i < n->peer_count; i++) {
+        AetherPeer *p = &n->peers[i];
+        if (p == in || !p->session.established)
+            continue;
+        if (!aether_peer_rate_allowed(p)) {
+            n->frames_dropped++;
+            continue;
+        }
+        if (aether_peer_send_frame(n, p, f, payload) == 0)
+            n->frames_forwarded++;
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* DHT: FIND_NODE request/reply                                              */
+/* -------------------------------------------------------------------------- */
+
+static int aether_dht_send_find_node(AetherNode *n, AetherPeer *p,
+                                      const uint8_t target[AETHER_NODE_ID_SIZE])
+{
+    AetherFrame f;
+    aether_frame_init(&f, AETHER_DHT_FIND_NODE);
+    memcpy(f.source, n->identity.public_key, AETHER_NODE_ID_SIZE);
+    f.payload_len = AETHER_NODE_ID_SIZE;
+    return aether_peer_send_frame(n, p, &f, target);
+}
+
+/* Wire format for FIND_NODE_REPLY: repeated { node_id(32) + addr_len(1) +
+ * addr bytes }. Compact rather than fixed-160-per-contact since most
+ * addresses are well under that. */
+static int aether_dht_send_find_node_reply(AetherNode *n, AetherPeer *p,
+                                            const uint8_t target[AETHER_NODE_ID_SIZE])
+{
+    AetherDHTContact closest[AETHER_DHT_MAX_RESULTS];
+    size_t found = aether_dht_closest(n, target, closest, AETHER_DHT_MAX_RESULTS);
+    if (!found)
+        return 0;
+
+    uint8_t payload[AETHER_DHT_MAX_RESULTS * (AETHER_NODE_ID_SIZE + 1 + 160)];
+    size_t off = 0;
+    for (size_t i = 0; i < found; i++) {
+        size_t alen = strnlen(closest[i].address, 160);
+        if (off + AETHER_NODE_ID_SIZE + 1 + alen > sizeof(payload))
+            break;
+        memcpy(payload + off, closest[i].node_id, AETHER_NODE_ID_SIZE);
+        off += AETHER_NODE_ID_SIZE;
+        payload[off++] = (uint8_t)alen;
+        memcpy(payload + off, closest[i].address, alen);
+        off += alen;
+    }
+    if (!off)
+        return 0;
+
+    AetherFrame f;
+    aether_frame_init(&f, AETHER_DHT_FIND_NODE_REPLY);
+    memcpy(f.source, n->identity.public_key, AETHER_NODE_ID_SIZE);
+    f.payload_len = (uint32_t)off;
+    return aether_peer_send_frame(n, p, &f, payload);
+}
+
+/* Runs one bootstrap round: ask up to ALPHA known contacts (preferring
+ * live established peers, since we can query them for free) to FIND_NODE
+ * our own id, which is the standard Kademlia self-lookup bootstrap
+ * technique — it fills our own nearby buckets and, transitively, spreads
+ * our presence into theirs. Also opportunistically dials a bounded number
+ * of contacts we know about but aren't currently connected to, so the
+ * mesh actually grows instead of just accumulating addresses we never use. */
+static void aether_dht_bootstrap_round(AetherNode *n)
+{
+    size_t queried = 0;
+    for (size_t i = 0; i < n->peer_count && queried < AETHER_DHT_ALPHA; i++) {
+        AetherPeer *p = &n->peers[i];
+        if (p->state != PEER_ESTABLISHED)
+            continue;
+        aether_dht_send_find_node(n, p, n->identity.public_key);
+        queried++;
+    }
+
+    /* Opportunistic connect: closest known contacts to our own id that we
+     * don't currently have a live peer connection for. Capped per round to
+     * avoid a connection storm when buckets are freshly populated. */
+    AetherDHTContact closest[AETHER_DHT_MAX_RESULTS];
+    size_t found = aether_dht_closest(n, n->identity.public_key, closest, AETHER_DHT_MAX_RESULTS);
+    size_t dialed = 0;
+    for (size_t i = 0; i < found && dialed < AETHER_DHT_ALPHA; i++) {
+        bool already_connected = false;
+        for (size_t j = 0; j < n->peer_count; j++) {
+            if (n->peers[j].identified &&
+                sodium_memcmp(n->peers[j].node_id, closest[i].node_id, AETHER_NODE_ID_SIZE) == 0) {
+                already_connected = true;
+                break;
+            }
+        }
+        if (already_connected || closest[i].address[0] == '\0')
+            continue;
+
+        char host[128], port[16];
+        aether_split_host_port(closest[i].address, host, sizeof(host), port, sizeof(port));
+        if (aether_connect_peer_async(n, host, port) == 0)
+            dialed++;
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Frame handler                                                              */
+/* -------------------------------------------------------------------------- */
+
+static void aether_handle_frame(AetherNode *n, AetherPeer *p,
+                                AetherFrame *f, const uint8_t *payload)
+{
+    p->last_seen_ms = aether_now_ms();
+    n->frames_rx++;
+    n->bytes_rx += sizeof(AetherFrame) + f->payload_len;
+
+    /* Light-cone gate */
+    uint64_t now = aether_wall_ms();
+    if (f->lightcone_deadline &&
+        now > f->lightcone_deadline + AETHER_LIGHTCONE_TOLERANCE) {
+        n->frames_dropped++;
+        return;
+    }
+
+    if (f->type == AETHER_HELLO || f->type == AETHER_HELLO_REPLY) {
+        if (f->payload_len != sizeof(AetherHelloPayload))
+            return;
+        const AetherHelloPayload *h = (const AetherHelloPayload *)payload;
+        memcpy(p->node_id, h->node_id, AETHER_NODE_ID_SIZE);
+        memcpy(p->remote_ephemeral, h->ephemeral, AETHER_EPHEMERAL_PUBLIC);
+        memcpy(p->remote_history_root, h->history_root, AETHER_HASH_SIZE);
+        p->identified = true;
+
+        {
+            uint64_t wall = aether_wall_ms();
+            aether_route_update(n, p->node_id, p->node_id, 1,
+                                p->rtt_ms, p->predicted_rtt_ms,
+                                wall + 600000ULL, 128,
+                                wall, wall + 600000ULL);
+        }
+        {
+            char dial_addr[160];
+            aether_dht_dial_address(p->address, ntohs(h->listen_port), dial_addr, sizeof(dial_addr));
+            aether_dht_insert(n, p->node_id, dial_addr);
+        }
+
+        if (f->type == AETHER_HELLO) {
+            aether_send_hello(n, p, true);
+            aether_peer_derive_session(p, false);
+            aether_send_auth(n, p, false);
+        } else {
+            aether_peer_derive_session(p, true);
+            aether_send_auth(n, p, false);
+        }
+        return;
+    }
+
+    if (f->type == AETHER_AUTH) {
+        if (f->payload_len != sizeof(AetherAuthPayload)) {
+            return;
+        }
+        const AetherAuthPayload *a = (const AetherAuthPayload *)payload;
+        uint8_t transcript[AETHER_NODE_ID_SIZE + AETHER_EPHEMERAL_PUBLIC + AETHER_HASH_SIZE];
+        memcpy(transcript, p->node_id, AETHER_NODE_ID_SIZE);
+        memcpy(transcript + AETHER_NODE_ID_SIZE, p->remote_ephemeral, AETHER_EPHEMERAL_PUBLIC);
+        memcpy(transcript + AETHER_NODE_ID_SIZE + AETHER_EPHEMERAL_PUBLIC,
+               p->remote_history_root, AETHER_HASH_SIZE);
+
+        if (crypto_sign_verify_detached(a->signature, transcript, sizeof(transcript),
+                                        p->node_id) != 0) {
+            n->frames_dropped++;
+            return;
+        }
+        p->state = PEER_AUTHENTICATED;
+        aether_send_auth(n, p, true);
+        p->state = PEER_ESTABLISHED;
+
+        char id[17];
+        aether_hex(p->node_id, 8, id, sizeof(id));
+        printf("[secure] %s %s hist=%02x%02x\n", id, p->address,
+               p->remote_history_root[0], p->remote_history_root[1]);
+        return;
+    }
+
+    if (f->type == AETHER_AUTH_OK) {
+        p->state = PEER_ESTABLISHED;
+        char id[17];
+        aether_hex(p->node_id, 8, id, sizeof(id));
+        printf("[secure] %s %s\n", id, p->address);
+        return;
+    }
+
+    /* Decrypt if needed */
+    const uint8_t *plain = payload;
+    uint8_t *decrypted = NULL;
+    size_t plain_len = f->payload_len;
+
+    if (f->flags & AETHER_FLAG_ENCRYPTED) {
+        if (!p->session.established || f->payload_len < AETHER_AEAD_TAG_SIZE) {
+            n->frames_dropped++;
+            return;
+        }
+        decrypted = malloc(f->payload_len);
+        if (!decrypted)
+            return;
+
+        uint8_t nonce[AETHER_NONCE_SIZE];
+        memset(nonce, 0, sizeof(nonce));
+        uint64_t seq = aether_htonll(f->sequence);
+        memcpy(nonce, &seq, 8);
+
+        uint8_t header[sizeof(AetherFrame)];
+        aether_frame_encode(f, header);
+
+        unsigned long long dlen = 0;
+        if (crypto_aead_chacha20poly1305_ietf_decrypt(
+                decrypted, &dlen, NULL,
+                payload, f->payload_len,
+                header, sizeof(header),
+                nonce, p->session.rx_key) != 0) {
+            free(decrypted);
+            n->frames_dropped++;
+            return;
+        }
+
+        /* Anti-replay: the AEAD proves authenticity/integrity of this exact
+         * frame, but not freshness — a captured ciphertext replayed later
+         * would still decrypt successfully. The header (incl. sequence) is
+         * bound into the AEAD as associated data, so an on-path attacker
+         * cannot forge a sequence number without breaking authentication;
+         * we only need to reject non-increasing sequences from a peer we've
+         * already heard from. This matters even more once transport moves
+         * off TCP (UDP has no built-in ordering/dedup). */
+        if (f->sequence <= p->session.rx_sequence) {
+            free(decrypted);
+            n->frames_dropped++;
+            return;
+        }
+        p->session.rx_sequence = f->sequence;
+
+        plain = decrypted;
+        plain_len = dlen;
+    }
+
+    if (f->type == AETHER_PING) {
+        AetherFrame pong;
+        aether_frame_init(&pong, AETHER_PONG);
+        memcpy(pong.source, n->identity.public_key, AETHER_NODE_ID_SIZE);
+        pong.payload_len = (uint32_t)plain_len;
+        aether_peer_send_frame(n, p, &pong, plain);
+        free(decrypted);
+        return;
+    }
+
+    if (f->type == AETHER_PONG) {
+        if (p->ping_sent_ms) {
+            uint64_t rtt = aether_now_ms() - p->ping_sent_ms;
+            p->rtt_ms = p->rtt_ms ? (p->rtt_ms * 7 + (uint32_t)rtt) / 8 : (uint32_t)rtt;
+            p->predicted_rtt_ms = p->rtt_ms + (p->rtt_ms / 8);
+        }
+        free(decrypted);
+        return;
+    }
+
+    if (f->type == AETHER_ROUTE || f->type == AETHER_LIGHTCONE_ADV) {
+        size_t off = 0;
+        /* dest(32) + cost(4) + lat(4) + pred(4) + horizon(8) + from(8) + until(8) = 68 */
+        while (off + AETHER_NODE_ID_SIZE + 36 <= plain_len) {
+            const uint8_t *dest = plain + off;
+            off += AETHER_NODE_ID_SIZE;
+            uint32_t cost, lat, pred;
+            uint64_t horizon, vfrom, vuntil;
+            memcpy(&cost, plain + off, 4); off += 4;
+            memcpy(&lat, plain + off, 4); off += 4;
+            memcpy(&pred, plain + off, 4); off += 4;
+            memcpy(&horizon, plain + off, 8); off += 8;
+            memcpy(&vfrom, plain + off, 8); off += 8;
+            memcpy(&vuntil, plain + off, 8); off += 8;
+            cost = ntohl(cost);
+            lat = ntohl(lat);
+            pred = ntohl(pred);
+            horizon = aether_ntohll(horizon);
+            vfrom = aether_ntohll(vfrom);
+            vuntil = aether_ntohll(vuntil);
+            aether_route_update(n, dest, p->node_id, cost + 1, lat, pred, horizon, 64,
+                                vfrom, vuntil);
+        }
+        free(decrypted);
+        return;
+    }
+
+    if (f->type == AETHER_DHT_FIND_NODE) {
+        if (plain_len != AETHER_NODE_ID_SIZE) {
+            free(decrypted);
+            return;
+        }
+        aether_dht_send_find_node_reply(n, p, plain);
+        free(decrypted);
+        return;
+    }
+
+    if (f->type == AETHER_DHT_FIND_NODE_REPLY) {
+        size_t off = 0;
+        while (off + AETHER_NODE_ID_SIZE + 1 <= plain_len) {
+            const uint8_t *node_id = plain + off;
+            off += AETHER_NODE_ID_SIZE;
+            uint8_t alen = plain[off++];
+            if (off + alen > plain_len)
+                break;
+            char address[161];
+            memcpy(address, plain + off, alen);
+            address[alen] = '\0';
+            off += alen;
+            aether_dht_insert(n, node_id, address);
+        }
+        free(decrypted);
+        return;
+    }
+
+    if (f->type == AETHER_CAUSAL_PUT) {
+        uint8_t thresh = 1;
+        uint8_t cap[32] = {0};
+        size_t hdr = 0;
+        if (plain_len > 1) {
+            thresh = plain[0];
+            hdr = 1;
+            if (plain_len > 33) {
+                memcpy(cap, plain + 1, 32);
+                hdr = 33;
+            }
+        }
+        const uint8_t *body = plain + hdr;
+        size_t blen = plain_len - hdr;
+        AetherCausalCapsule *c = aether_capsule_store(n, body, blen, f->causal_root, thresh, cap);
+        if (c)
+            printf("[causal] stored %zu bytes thresh=%u\n", c->length, c->reconstruction_threshold);
+        free(decrypted);
+        return;
+    }
+
+    if (f->type == AETHER_HOLO_FRAGMENT) {
+        if (plain_len < AETHER_HASH_SIZE + 1) {
+            free(decrypted);
+            return;
+        }
+        uint8_t hash[AETHER_HASH_SIZE];
+        memcpy(hash, plain, AETHER_HASH_SIZE);
+        AetherCausalCapsule *c = aether_capsule_find(n, hash);
+        if (!c) {
+            if (n->object_count >= AETHER_MAX_OBJECTS) {
+                free(decrypted);
+                return;
+            }
+            c = &n->objects[n->object_count++];
+            memset(c, 0, sizeof(*c));
+            memcpy(c->content_hash, hash, AETHER_HASH_SIZE);
+            c->reconstruction_threshold = plain[AETHER_HASH_SIZE];
+        }
+        aether_capsule_add_fragment(c, plain + AETHER_HASH_SIZE + 1,
+                                    plain_len - AETHER_HASH_SIZE - 1);
+        printf("[holo] fragment %02x%02x count=%u\n", hash[0], hash[1], c->fragment_count);
+        free(decrypted);
+        return;
+    }
+
+    if (f->type == AETHER_AGENT_MIGRATE) {
+        if (plain_len < AETHER_HASH_SIZE + 32) {
+            free(decrypted);
+            return;
+        }
+        AetherAgent *a = aether_agent_spawn(n, plain + AETHER_HASH_SIZE + 32,
+                                            plain_len - AETHER_HASH_SIZE - 32,
+                                            plain + AETHER_HASH_SIZE);
+        if (a) {
+            memcpy(a->id, plain, AETHER_HASH_SIZE);
+            printf("[agent] migrated %02x%02x\n", a->id[0], a->id[1]);
+        }
+        free(decrypted);
+        return;
+    }
+
+    if (f->type == AETHER_DATA) {
+        AetherMessageID mid;
+        memcpy(mid.bytes, f->causal_root + 16, 16); /* simple reuse */
+        if (aether_seen_before(n, &mid)) {
+            n->frames_dropped++;
+            free(decrypted);
+            return;
+        }
+
+        bool local = sodium_memcmp(f->dest, n->identity.public_key, AETHER_NODE_ID_SIZE) == 0;
+        bool broadcast = (f->flags & AETHER_FLAG_BROADCAST) != 0;
+
+        if (local || broadcast) {
+            char src[17];
+            aether_hex(f->source, 8, src, sizeof(src));
+            printf("\n[aether:%s] ", src);
+            fwrite(plain, 1, plain_len, stdout);
+            printf("\n");
+            fflush(stdout);
+
+            if (f->flags & AETHER_FLAG_ACK_REQUEST) {
+                AetherFrame ack;
+                aether_frame_init(&ack, AETHER_ACK);
+                memcpy(ack.source, n->identity.public_key, AETHER_NODE_ID_SIZE);
+                memcpy(ack.dest, f->source, AETHER_NODE_ID_SIZE);
+                aether_peer_send_frame(n, p, &ack, NULL);
+            }
+        }
+        if (!local || broadcast)
+            aether_forward_frame(n, p, f, plain);
+        free(decrypted);
+        return;
+    }
+
+    if (f->type == AETHER_ACK) {
+        char src[17];
+        aether_hex(f->source, 8, src, sizeof(src));
+        printf("[ack] %s\n", src);
+    }
+
+    free(decrypted);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Receive path – proper streaming reassembly                                 */
+/* -------------------------------------------------------------------------- */
+
+static int aether_receive_peer(AetherNode *n, size_t idx)
+{
+    AetherPeer *p = &n->peers[idx];
+    uint8_t tmp[32768];
+    ssize_t r = recv(p->fd, tmp, sizeof(tmp), 0);
+    if (r == 0)
+        return -1;
+    if (r < 0) {
+        if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
+            return 0;
+        return -1;
+    }
+
+    if (p->rx_len + (size_t)r > AETHER_MAX_FRAME) {
+        return -1;
+    }
+    if (p->rx_len + (size_t)r > p->rx_cap) {
+        size_t nc = p->rx_cap;
+        while (nc < p->rx_len + (size_t)r)
+            nc *= 2;
+        uint8_t *g = realloc(p->rx, nc);
+        if (!g)
+            return -1;
+        p->rx = g;
+        p->rx_cap = nc;
+    }
+    memcpy(p->rx + p->rx_len, tmp, (size_t)r);
+    p->rx_len += (size_t)r;
+
+    while (p->rx_len >= sizeof(AetherFrame)) {
+        AetherFrame f;
+        if (aether_frame_decode(p->rx, &f) != 0)
+            return -1;
+
+        size_t total = sizeof(AetherFrame) + f.payload_len;
+        if (p->rx_len < total)
+            break;
+
+        /* Hyper-frame path (rare) */
+        if (f.flags & AETHER_FLAG_HYPER_FRAME) {
+            if (p->rx_len < sizeof(AetherHyperFrame))
+                break;
+            /* In a full implementation the lattice ciphertext would be
+               decapsulated here with ML-KEM-768 and mixed into the ratchet.
+               For this libsodium-only build we treat it as an extended
+               classical handshake and fall through. */
+            printf("[hyper] received lattice handshake from peer\n");
+        }
+
+        aether_handle_frame(n, p, &f, p->rx + sizeof(AetherFrame));
+
+        memmove(p->rx, p->rx + total, p->rx_len - total);
+        p->rx_len -= total;
+    }
+    return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Listener / Connect                                                         */
+/* -------------------------------------------------------------------------- */
+
+static int aether_make_listener(const char *port)
+{
+    struct addrinfo hints = {0}, *res = NULL;
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_PASSIVE;
+    if (getaddrinfo(NULL, port, &hints, &res) != 0)
+        return -1;
+
+    int fd = -1;
+    for (struct addrinfo *it = res; it; it = it->ai_next) {
+        fd = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
+        if (fd < 0)
+            continue;
+        int on = 1;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+        if (bind(fd, it->ai_addr, it->ai_addrlen) == 0 && listen(fd, 256) == 0) {
+            aether_set_nonblocking(fd);
+            break;
+        }
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(res);
+    return fd;
+}
+
+static int aether_connect_peer(AetherNode *n, const char *host, const char *port)
+{
+    struct addrinfo hints = {0}, *res = NULL;
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, port, &hints, &res) != 0)
+        return -1;
+
+    int result = -1;
+    for (struct addrinfo *it = res; it; it = it->ai_next) {
+        int fd = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
+        if (fd < 0)
+            continue;
+        if (connect(fd, it->ai_addr, it->ai_addrlen) == 0) {
+            aether_set_nonblocking(fd);
+            AetherPeer *p = aether_node_add_peer(n, fd, it->ai_addr, it->ai_addrlen);
+            if (!p) {
+                close(fd);
+                continue;
+            }
+            if (aether_send_hello(n, p, false) == 0) {
+                result = 0;
+                break;
+            }
+            aether_node_remove_peer(n, n->peer_count - 1);
+        }
+        close(fd);
+    }
+    freeaddrinfo(res);
+    return result;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Runtime (non-blocking) peer connect                                       */
+/* -------------------------------------------------------------------------- */
+
+/*
+ * Starts a connect() without blocking the caller. DNS resolution
+ * (getaddrinfo) is still synchronous — that's typically fast (local
+ * resolver cache / a few ms) and doing it properly async needs either a
+ * worker thread or a resolver library; flagged as a known follow-up rather
+ * than silently pretending this is fully async. The TCP connect itself,
+ * which is what can actually hang for tens of seconds against a dead or
+ * firewalled host, is non-blocking: we return immediately with the fd
+ * registered in n->pending_connects, and the main poll loop watches it for
+ * writability (or error) to know when it resolves.
+ */
+static int aether_connect_peer_async(AetherNode *n, const char *host, const char *port)
+{
+    if (n->pending_connect_count >= AETHER_MAX_PEERS)
+        return -1;
+
+    struct addrinfo hints = {0}, *res = NULL;
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, port, &hints, &res) != 0)
+        return -1;
+
+    int result = -1;
+    for (struct addrinfo *it = res; it; it = it->ai_next) {
+        int fd = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
+        if (fd < 0)
+            continue;
+        aether_set_nonblocking(fd);
+
+        int rc = connect(fd, it->ai_addr, it->ai_addrlen);
+        if (rc == 0) {
+            /* Rare but possible (e.g. connecting to localhost) — completed
+             * immediately, treat like the sync path. */
+            AetherPeer *p = aether_node_add_peer(n, fd, it->ai_addr, it->ai_addrlen);
+            if (p && aether_send_hello(n, p, false) == 0) {
+                result = 0;
+                break;
+            }
+            close(fd);
+            continue;
+        }
+        if (errno != EINPROGRESS) {
+            close(fd);
+            continue;
+        }
+
+        AetherPendingConnect *pc = &n->pending_connects[n->pending_connect_count++];
+        pc->fd = fd;
+        snprintf(pc->host, sizeof(pc->host), "%s", host);
+        snprintf(pc->port, sizeof(pc->port), "%s", port);
+        pc->started_ms = aether_now_ms();
+        result = 0;
+        break;
+    }
+    freeaddrinfo(res);
+    return result;
+}
+
+/* Called each loop iteration for any pending_connects fd that poll() marked
+ * writable (connect resolved, success or failure) or that has timed out. */
+static void aether_finish_pending_connect(AetherNode *n, size_t idx, bool timed_out)
+{
+    AetherPendingConnect *pc = &n->pending_connects[idx];
+    bool ok = false;
+
+    if (!timed_out) {
+        int err = 0;
+        socklen_t elen = sizeof(err);
+        if (getsockopt(pc->fd, SOL_SOCKET, SO_ERROR, &err, &elen) == 0 && err == 0) {
+            struct sockaddr_storage addr;
+            socklen_t alen = sizeof(addr);
+            if (getpeername(pc->fd, (struct sockaddr *)&addr, &alen) == 0) {
+                AetherPeer *p = aether_node_add_peer(n, pc->fd, (struct sockaddr *)&addr, alen);
+                if (p) {
+                    if (aether_send_hello(n, p, false) == 0) {
+                        ok = true;
+                    } else {
+                        aether_node_remove_peer(n, n->peer_count - 1);
+                    }
+                }
+            }
+        }
+    }
+
+    if (!ok) {
+        fprintf(stderr, "connect failed %s:%s%s\n", pc->host, pc->port,
+                timed_out ? " (timeout)" : "");
+        close(pc->fd);
+    }
+
+    if (idx != n->pending_connect_count - 1)
+        n->pending_connects[idx] = n->pending_connects[n->pending_connect_count - 1];
+    n->pending_connect_count--;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Maintenance                                                                */
+/* -------------------------------------------------------------------------- */
+
+static void aether_maintenance(AetherNode *n)
+{
+    uint64_t now = aether_now_ms();
+
+    for (size_t i = 0; i < n->peer_count; ) {
+        AetherPeer *p = &n->peers[i];
+        if (now - p->last_seen_ms > AETHER_PEER_TIMEOUT_MS) {
+            aether_node_remove_peer(n, i);
+            continue;
+        }
+        if (p->state == PEER_ESTABLISHED &&
+            now - p->last_ping_ms > AETHER_HEARTBEAT_MS) {
+            AetherFrame ping;
+            aether_frame_init(&ping, AETHER_PING);
+            memcpy(ping.source, n->identity.public_key, AETHER_NODE_ID_SIZE);
+            ping.payload_len = 8;
+            uint64_t ts = aether_htonll(now);
+            p->ping_sent_ms = now;
+            p->last_ping_ms = now;
+            aether_peer_send_frame(n, p, &ping, (const uint8_t *)&ts);
+        }
+        i++;
+    }
+
+    if (now - n->dht_last_bootstrap_ms >= AETHER_DHT_BOOTSTRAP_MS) {
+        n->dht_last_bootstrap_ms = now;
+        aether_dht_bootstrap_round(n);
+    }
+
+    if (now - n->last_route_gossip_ms >= AETHER_ROUTE_GOSSIP_MS) {
+        n->last_route_gossip_ms = now;
+        /* dest(32)+cost(4)+lat(4)+pred(4)+horizon(8)+from(8)+until(8) = 68 */
+        uint8_t payload[68 * 48];
+        size_t off = 0;
+        for (size_t i = 0; i < n->route_count && i < 48; i++) {
+            AetherRoute *r = &n->routes[i];
+            memcpy(payload + off, r->destination, AETHER_NODE_ID_SIZE);
+            off += AETHER_NODE_ID_SIZE;
+            uint32_t c = htonl(r->cost);
+            uint32_t l = htonl(r->latency);
+            uint32_t pr = htonl(r->predicted_latency);
+            uint64_t h = aether_htonll(r->lightcone_horizon);
+            uint64_t vf = aether_htonll(r->valid_from_ms);
+            uint64_t vu = aether_htonll(r->valid_until_ms);
+            memcpy(payload + off, &c, 4); off += 4;
+            memcpy(payload + off, &l, 4); off += 4;
+            memcpy(payload + off, &pr, 4); off += 4;
+            memcpy(payload + off, &h, 8); off += 8;
+            memcpy(payload + off, &vf, 8); off += 8;
+            memcpy(payload + off, &vu, 8); off += 8;
+        }
+        if (off) {
+            for (size_t i = 0; i < n->peer_count; i++) {
+                AetherPeer *p = &n->peers[i];
+                if (p->state != PEER_ESTABLISHED)
+                    continue;
+                AetherFrame f;
+                aether_frame_init(&f, AETHER_LIGHTCONE_ADV);
+                memcpy(f.source, n->identity.public_key, AETHER_NODE_ID_SIZE);
+                f.payload_len = (uint32_t)off;
+                aether_peer_send_frame(n, p, &f, payload);
+            }
+        }
+    }
+
+    {
+        uint64_t wall = aether_wall_ms();
+        for (size_t i = 0; i < n->route_count; ) {
+            AetherRoute *r = &n->routes[i];
+            bool stale = (now - r->last_update_ms > AETHER_ROUTE_TIMEOUT_MS);
+            bool expired = (r->valid_until_ms && wall > r->valid_until_ms);
+            if (stale || expired) {
+                n->routes[i] = n->routes[n->route_count - 1];
+                n->route_count--;
+                continue;
+            }
+            i++;
+        }
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Commands                                                                   */
+/* -------------------------------------------------------------------------- */
+
+static void aether_command_send(AetherNode *n, const char *target, const char *msg){
+    if (!target || !msg)
+        return;
+
+    AetherFrame f;
+    aether_frame_init(&f, AETHER_DATA);
+    memcpy(f.source, n->identity.public_key, AETHER_NODE_ID_SIZE);
+    f.flags = AETHER_FLAG_ACK_REQUEST | AETHER_FLAG_CAUSAL;
+    f.payload_len = (uint32_t)strlen(msg);
+
+    if (strcmp(target, "all") == 0) {
+        f.flags |= AETHER_FLAG_BROADCAST;
+        for (size_t i = 0; i < n->peer_count; i++) {
+            AetherPeer *p = &n->peers[i];
+            if (p->state != PEER_ESTABLISHED)
+                continue;
+            aether_peer_send_frame(n, p, &f, (const uint8_t *)msg);
+        }
+        return;
+    }
+
+    uint8_t dest[AETHER_NODE_ID_SIZE];
+    if (strlen(target) != AETHER_NODE_ID_SIZE * 2)
+        return;
+    if (sodium_hex2bin(dest, sizeof(dest), target, strlen(target), NULL, NULL, NULL) != 0)
+        return;
+    memcpy(f.dest, dest, AETHER_NODE_ID_SIZE);
+
+    AetherPeer *r = aether_route_lookup(n, dest, f.lightcone_deadline);
+    if (r) {
+        aether_peer_send_frame(n, r, &f, (const uint8_t *)msg);
+        return;
+    }
+    f.flags |= AETHER_FLAG_BROADCAST;
+    for (size_t i = 0; i < n->peer_count; i++) {
+        AetherPeer *p = &n->peers[i];
+        if (p->state != PEER_ESTABLISHED)
+            continue;
+        aether_peer_send_frame(n, p, &f, (const uint8_t *)msg);
+    }
+}
+
+static void aether_command(AetherNode *n, char *line)
+{
+    char *cmd = strtok(line, " \t\r\n");
+    if (!cmd)
+        return;
+
+    if (strcmp(cmd, "send") == 0) {
+        char *t = strtok(NULL, " \t\r\n");
+        char *m = strtok(NULL, "\r\n");
+        if (!t || !m) {
+            puts("send <all|node-hex> <msg>");
+            return;
+        }
+        aether_command_send(n, t, m);
+    } else if (strcmp(cmd, "store") == 0) {
+        char *d = strtok(NULL, "\r\n");
+        if (!d)
+            return;
+        AetherCausalCapsule *c = aether_capsule_store(n, (const uint8_t *)d, strlen(d),
+                                                      NULL, 1, NULL);
+        if (c) {
+            char h[AETHER_HASH_SIZE * 2 + 1];
+            aether_hex(c->content_hash, AETHER_HASH_SIZE, h, sizeof(h));
+            printf("%s\n", h);
+        }
+    } else if (strcmp(cmd, "causal") == 0) {
+        char *th = strtok(NULL, " \t\r\n");
+        char *d = strtok(NULL, "\r\n");
+        if (!th || !d) {
+            puts("causal <threshold> <data>");
+            return;
+        }
+        uint8_t t = (uint8_t)atoi(th);
+        AetherCausalCapsule *c = aether_capsule_store(n, (const uint8_t *)d, strlen(d),
+                                                      NULL, t, NULL);
+        if (c) {
+            char h[AETHER_HASH_SIZE * 2 + 1];
+            aether_hex(c->content_hash, AETHER_HASH_SIZE, h, sizeof(h));
+            printf("%s thresh=%u\n", h, c->reconstruction_threshold);
+        }
+    } else if (strcmp(cmd, "get") == 0) {
+        char *ht = strtok(NULL, " \t\r\n");
+        if (!ht)
+            return;
+        uint8_t hash[AETHER_HASH_SIZE];
+        if (sodium_hex2bin(hash, sizeof(hash), ht, strlen(ht), NULL, NULL, NULL) != 0)
+            return;
+        AetherCausalCapsule *c = aether_capsule_find(n, hash);
+        if (c && c->data) {
+            fwrite(c->data, 1, c->length, stdout);
+            putchar('\n');
+        } else {
+            puts("not found / incomplete");
+        }
+    } else if (strcmp(cmd, "agent") == 0) {
+        char *code = strtok(NULL, "\r\n");
+        if (!code)
+            return;
+        AetherAgent *a = aether_agent_spawn(n, (const uint8_t *)code, strlen(code), NULL);
+        if (a) {
+            char id[17];
+            aether_hex(a->id, 8, id, sizeof(id));
+            printf("agent %s\n", id);
+        }
+    } else if (strcmp(cmd, "connect") == 0) {
+        char *host = strtok(NULL, " \t\r\n");
+        char *port = strtok(NULL, " \t\r\n");
+        if (!host || !port) {
+            puts("usage: connect <host> <port>");
+            return;
+        }
+        if (aether_connect_peer_async(n, host, port) != 0)
+            printf("connect start failed %s:%s\n", host, port);
+        else
+            printf("connecting %s:%s\n", host, port);
+    } else if (strcmp(cmd, "peers") == 0) {
+        for (size_t i = 0; i < n->peer_count; i++) {
+            AetherPeer *p = &n->peers[i];
+            char id[17];
+            if (p->identified)
+                aether_hex(p->node_id, 8, id, sizeof(id));
+            else
+                snprintf(id, sizeof(id), "unknown");
+            printf("%zu %s rtt=%u pred=%u state=%d %s\n",
+                   i, id, p->rtt_ms, p->predicted_rtt_ms, p->state, p->address);
+        }
+    } else if (strcmp(cmd, "routes") == 0) {
+        uint64_t wall = aether_wall_ms();
+        for (size_t i = 0; i < n->route_count; i++) {
+            char d[17], v[17];
+            AetherRoute *r = &n->routes[i];
+            aether_hex(r->destination, 8, d, sizeof(d));
+            aether_hex(r->via, 8, v, sizeof(v));
+            printf("%s via %s cost=%u lat=%u pred=%u trust=%u "
+                   "window=[%" PRIu64 "..%" PRIu64 "] arr=%" PRIu64 "\n",
+                   d, v, r->cost, r->latency, r->predicted_latency, r->trust,
+                   r->valid_from_ms, r->valid_until_ms,
+                   wall + (uint64_t)r->predicted_latency);
+        }
+    } else if (strcmp(cmd, "dht") == 0) {
+        uint64_t now = aether_now_ms();
+        size_t total = 0;
+        for (size_t bi = 0; bi < AETHER_DHT_BUCKETS; bi++) {
+            AetherDHTBucket *b = &n->dht_buckets[bi];
+            for (size_t ci = 0; ci < b->count; ci++) {
+                AetherDHTContact *c = &b->contacts[ci];
+                char id[17];
+                aether_hex(c->node_id, 8, id, sizeof(id));
+                printf("bucket=%zu %s %s age=%" PRIu64 "ms\n",
+                       bi, id, c->address, now - c->last_seen_ms);
+                total++;
+            }
+        }
+        printf("total=%zu\n", total);
+    } else if (strcmp(cmd, "objects") == 0) {
+        for (size_t i = 0; i < n->object_count; i++) {
+            char h[17];
+            aether_hex(n->objects[i].content_hash, 8, h, sizeof(h));
+            printf("%s %zuB thresh=%u frags=%u refs=%u\n",
+                   h, n->objects[i].length,
+                   n->objects[i].reconstruction_threshold,
+                   n->objects[i].fragment_count,
+                   n->objects[i].references);
+        }
+    } else if (strcmp(cmd, "agents") == 0) {
+        for (size_t i = 0; i < n->agent_count; i++) {
+            char id[17];
+            aether_hex(n->agents[i].id, 8, id, sizeof(id));
+            printf("%s active=%d mobile=%d\n",
+                   id, n->agents[i].active, n->agents[i].mobile);
+        }
+    } else if (strcmp(cmd, "id") == 0) {
+        char id[AETHER_NODE_ID_SIZE * 2 + 1];
+        aether_hex(n->identity.public_key, AETHER_NODE_ID_SIZE, id, sizeof(id));
+        printf("%s\n", id);
+        char hr[17];
+        aether_hex(n->identity.history_root, 8, hr, sizeof(hr));
+        printf("history %s depth=%zu\n", hr, n->identity.history_len);
+    } else if (strcmp(cmd, "stats") == 0) {
+        printf("uptime=%" PRIu64 "s\n", (aether_now_ms() - n->started_ms) / 1000);
+        printf("peers=%zu routes=%zu objects=%zu agents=%zu\n",
+               n->peer_count, n->route_count, n->object_count, n->agent_count);
+        printf("rx=%" PRIu64 " tx=%" PRIu64 " fwd=%" PRIu64 " drop=%" PRIu64 "\n",
+               n->frames_rx, n->frames_tx, n->frames_forwarded, n->frames_dropped);
+        printf("bytes-rx=%" PRIu64 " bytes-tx=%" PRIu64 "\n", n->bytes_rx, n->bytes_tx);
+    } else if (strcmp(cmd, "quit") == 0 || strcmp(cmd, "exit") == 0) {
+        atomic_store(&n->running, false);
+    } else if (strcmp(cmd, "help") == 0) {
+        puts("send <all|hex> <msg>");
+        puts("store <data>");
+        puts("causal <thresh> <data>");
+        puts("get <sha256>");
+        puts("agent <code>");
+        puts("connect <host> <port>");
+        puts("peers routes dht objects agents id stats quit");
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Main                                                                       */
+/* -------------------------------------------------------------------------- */
+
+int main(int argc, char **argv)
+{
+    /* The browser bridge reads command results from stdout. Keep each line
+     * immediately visible when stdout is a pipe rather than a terminal. */
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    if (argc < 2 || ((argc - 2) % 2) != 0) {
+        fprintf(stderr, "usage: %s <listen-port> [peer-host peer-port]...\n", argv[0]);
+        return 1;
+    }
+    if (sodium_init() < 0)
+        return 1;
+
+    signal(SIGINT, aether_signal_handler);
+    signal(SIGTERM, aether_signal_handler);
+    signal(SIGPIPE, SIG_IGN);
+
+    /* AetherNode is ~9.6MB (dominated by routes[8192], objects[16384], and
+     * the DHT bucket table) — larger than the default 8MB Linux thread
+     * stack. It must NOT be a plain stack-local; `static` places it in the
+     * BSS segment instead. (This was already true before the DHT table was
+     * added — the struct was already ~9.2MB — so this fixes a pre-existing
+     * startup crash, not one introduced this session.) */
+    static AetherNode node;
+    memset(&node, 0, sizeof(node));
+    node.listen_fd = -1;
+    node.started_ms = aether_now_ms();
+    atomic_store(&node.running, true);
+
+    /* Identity file path scoped per-instance: default to the listen port
+     * (".aether/identity-<port>.bin") so multiple node instances launched
+     * from the same working directory each get their own keypair instead
+     * of silently sharing one. AETHER_IDENTITY_FILE env var overrides this
+     * for anyone who wants an explicit path instead. */
+    char identity_path[256];
+    const char *identity_override = getenv("AETHER_IDENTITY_FILE");
+    if (identity_override)
+        snprintf(identity_path, sizeof(identity_path), "%s", identity_override);
+    else
+        snprintf(identity_path, sizeof(identity_path), "%s/identity-%s.bin",
+                 AETHER_IDENTITY_DIR, argv[1]);
+
+    if (aether_identity_init(&node.identity, identity_path) != 0) {
+        fprintf(stderr, "identity failed\n");
+        return 1;
+    }
+
+    node.listen_fd = aether_make_listener(argv[1]);
+    if (node.listen_fd < 0) {
+        perror("listen");
+        return 1;
+    }
+    node.listen_port = (uint16_t)strtoul(argv[1], NULL, 10);
+
+    char identity[17];
+    aether_hex(node.identity.public_key, 8, identity, sizeof(identity));
+    printf("\nAETHER Ξ  NODE %s  LISTEN %s\n\n", identity, argv[1]);
+
+    for (int i = 2; i < argc; i += 2) {
+        if (aether_connect_peer(&node, argv[i], argv[i + 1]) != 0)
+            fprintf(stderr, "connect failed %s:%s\n", argv[i], argv[i + 1]);
+    }
+
+    uint64_t last_maint = aether_now_ms();
+
+    while (atomic_load(&node.running) && !g_stop) {
+        struct pollfd fds[AETHER_MAX_PEERS * 2 + 2];
+        size_t count = 0;
+        fds[count++] = (struct pollfd){ .fd = node.listen_fd, .events = POLLIN };
+        fds[count++] = (struct pollfd){ .fd = STDIN_FILENO, .events = POLLIN };
+        for (size_t i = 0; i < node.peer_count; i++)
+            fds[count++] = (struct pollfd){ .fd = node.peers[i].fd, .events = POLLIN };
+
+        /* Pending async connects share the same array, watched for
+         * writability (POSIX: a connecting socket becomes writable once
+         * connect() resolves, success or failure — actual result is read
+         * via SO_ERROR in aether_finish_pending_connect). We stash each
+         * one's fds[] slot index by matching fd back up after poll(). */
+        size_t pending_base = count;
+        for (size_t i = 0; i < node.pending_connect_count; i++)
+            fds[count++] = (struct pollfd){ .fd = node.pending_connects[i].fd, .events = POLLOUT };
+
+        int ready = poll(fds, (nfds_t)count, 200);
+        if (ready < 0 && errno != EINTR)
+            break;
+
+        if (ready > 0 && (fds[0].revents & POLLIN)) {
+            for (;;) {
+                struct sockaddr_storage addr;
+                socklen_t alen = sizeof(addr);
+                int fd = accept(node.listen_fd, (struct sockaddr *)&addr, &alen);
+                if (fd < 0) {
+                    if (errno == EAGAIN || errno == EWOULDBLOCK)
+                        break;
+                    break;
+                }
+                aether_set_nonblocking(fd);
+                /* Do NOT proactively send our own HELLO here. Session-key
+                 * derivation (aether_peer_derive_session) requires exactly
+                 * one side to derive as initiator and the other as
+                 * responder for tx/rx keys to match — that asymmetry comes
+                 * from "whoever dials sends the first HELLO; whoever
+                 * accepts only ever replies to one." If both sides send an
+                 * unprompted initial HELLO (as this used to, right here),
+                 * both ends independently take the "I'm replying" branch
+                 * in aether_handle_frame and both derive session keys with
+                 * initiator=false — producing keys that don't match on
+                 * either side, so every encrypted frame from then on
+                 * (starting with AUTH) fails to decrypt and the handshake
+                 * hangs forever at HELLO_RECEIVED. Confirmed by actually
+                 * running two nodes against each other — session never
+                 * reached ESTABLISHED before this fix. The accepting side
+                 * just registers the peer and waits for their HELLO. */
+                aether_node_add_peer(&node, fd, (struct sockaddr *)&addr, alen);
+            }
+        }
+
+        if (ready > 0 && (fds[1].revents & POLLIN)) {
+            char line[16384];
+            if (fgets(line, sizeof(line), stdin))
+                aether_command(&node, line);
+            else
+                atomic_store(&node.running, false);
+        }
+
+        /* Resolve any pending async connects: writable/error means the
+         * connect() call finished (check SO_ERROR for outcome); otherwise
+         * check for timeout. Iterate backwards so removals (which swap the
+         * last element into idx) don't skip an entry. */
+        {
+            uint64_t now = aether_now_ms();
+            for (size_t i = node.pending_connect_count; i > 0; i--) {
+                size_t idx = i - 1;
+                int pfd = node.pending_connects[idx].fd;
+                bool resolved = false;
+                for (size_t j = pending_base; j < count; j++) {
+                    if (fds[j].fd == pfd &&
+                        (fds[j].revents & (POLLOUT | POLLERR | POLLHUP | POLLNVAL))) {
+                        resolved = true;
+                        break;
+                    }
+                }
+                bool timed_out = !resolved &&
+                    (now - node.pending_connects[idx].started_ms >= AETHER_CONNECT_TIMEOUT_MS);
+                if (resolved || timed_out)
+                    aether_finish_pending_connect(&node, idx, timed_out && !resolved);
+            }
+        }
+
+        for (size_t i = 0; i < node.peer_count; ) {
+            short ev = 0;
+            for (size_t j = 2; j < count; j++) {
+                if (fds[j].fd == node.peers[i].fd) {
+                    ev = fds[j].revents;
+                    break;
+                }
+            }
+            if (ev & (POLLIN | POLLERR | POLLHUP | POLLNVAL)) {
+                if (aether_receive_peer(&node, i) != 0) {
+                    aether_node_remove_peer(&node, i);
+                    continue;
+                }
+            }
+            i++;
+        }
+
+        uint64_t now = aether_now_ms();
+        if (now - last_maint >= AETHER_MAINTENANCE_MS) {
+            aether_maintenance(&node);
+            last_maint = now;
+        }
+    }
+
+    for (size_t i = 0; i < node.peer_count; i++) {
+        AetherFrame bye;
+        aether_frame_init(&bye, AETHER_BYE);
+        memcpy(bye.source, node.identity.public_key, AETHER_NODE_ID_SIZE);
+        aether_peer_send_frame(&node, &node.peers[i], &bye, NULL);
+    }
+    while (node.peer_count)
+        aether_node_remove_peer(&node, node.peer_count - 1);
+
+    for (size_t i = 0; i < node.object_count; i++) {
+        if (node.objects[i].data) {
+            sodium_memzero(node.objects[i].data, node.objects[i].length);
+            free(node.objects[i].data);
+        }
+        for (uint8_t j = 0; j < node.objects[i].fragment_count; j++)
+            free(node.objects[i].fragments[j]);
+    }
+
+    if (node.listen_fd >= 0)
+        close(node.listen_fd);
+    sodium_memzero(&node.identity, sizeof(node.identity));
+    return 0;
+}
