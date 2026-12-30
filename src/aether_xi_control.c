@@ -2218,6 +2218,7 @@ static void aether_handle_frame(AetherNode *n, AetherPeer *p,
             return;
         }
         p->state = PEER_ESTABLISHED;
+        aether_dht_note_authenticated(n, p->node_id);
         if (p->advertised_address[0])
             aether_dht_insert(n, p->node_id, p->advertised_address, true);
         char id[17];
