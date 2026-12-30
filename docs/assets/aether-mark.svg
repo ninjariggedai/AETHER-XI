@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<defs>
+ <radialGradient id="c" cx="35%" cy="28%" r="75%"><stop stop-color="#e8ffff"/><stop offset=".2" stop-color="#83fff1"/><stop offset=".55" stop-color="#27bfd0"/><stop offset="1" stop-color="#12334d"/></radialGradient>
+ <linearGradient id="o" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#7cf8eb"/><stop offset=".55" stop-color="#368fae"/><stop offset="1" stop-color="#a99aff"/></linearGradient>
+ <filter id="g" x="-100%" y="-100%" width="300%" height="300%"><feGaussianBlur stdDeviation="4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+</defs>
+<rect width="128" height="128" rx="29" fill="#07111e"/>
+<g fill="none" stroke="url(#o)" stroke-width="2.5" opacity=".9">
+ <ellipse cx="64" cy="64" rx="51" ry="19" transform="rotate(-32 64 64)"/>
+ <ellipse cx="64" cy="64" rx="43" ry="16" transform="rotate(48 64 64)" opacity=".75"/>
+ <ellipse cx="64" cy="64" rx="28" ry="49" transform="rotate(14 64 64)" opacity=".5"/>
+</g>
+<g fill="#83f8ed" filter="url(#g)"><circle cx="17" cy="49" r="3.4"/><circle cx="105" cy="31" r="3.2"/><circle cx="96" cy="94" r="3.4"/></g>
+<circle cx="64" cy="64" r="15" fill="url(#c)" filter="url(#g)"/>
+<circle cx="59" cy="58" r="3.2" fill="#efffff" opacity=".85"/>
+</svg>
