@@ -1829,6 +1829,11 @@ static int aether_dht_send_find_node_reply(AetherNode *n, AetherPeer *p,
  * our presence into theirs. Also opportunistically dials a bounded number
  * of contacts we know about but aren't currently connected to, so the
  * mesh actually grows instead of just accumulating addresses we never use. */
+static bool aether_dht_contact_is_dialable(const AetherDHTContact *contact)
+{
+    return contact && contact->authenticated_endpoint && contact->address[0] != '\\0';
+}
+
 static void aether_dht_bootstrap_round(AetherNode *n)
 {
     size_t queried = 0;
@@ -1840,9 +1845,10 @@ static void aether_dht_bootstrap_round(AetherNode *n)
         queried++;
     }
 
-    /* Opportunistic connect: closest known contacts to our own id that we
-     * don't currently have a live peer connection for. Capped per round to
-     * avoid a connection storm when buckets are freshly populated. */
+    /* Only endpoints learned from a completed identity-signature handshake
+     * are eligible for automatic dialing. DHT gossip remains discovery-only:
+     * pinning a claimed ID protects the handshake, but must not turn an
+     * attacker-controlled address into an automatic outbound connection. */
     AetherDHTContact closest[AETHER_DHT_MAX_RESULTS];
     size_t found = aether_dht_closest(n, n->identity.public_key, closest, AETHER_DHT_MAX_RESULTS);
     size_t dialed = 0;
