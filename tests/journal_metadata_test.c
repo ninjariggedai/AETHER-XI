@@ -27,6 +27,42 @@ static int put_record(const char *dir, uint8_t tag, uint64_t created,
     return aether_journal_store(&node, &p);
 }
 
+static int put_legacy_record(const char *dir, uint8_t tag, uint64_t now)
+{
+    static AetherNode node;
+    memset(&node, 0, sizeof(node));
+    snprintf(node.delivery_dir, sizeof(node.delivery_dir), "%s", dir);
+    AetherJournalRecordV1 rec;
+    memset(&rec, 0, sizeof(rec));
+    rec.magic = AETHER_JOURNAL_MAGIC;
+    rec.version = AETHER_JOURNAL_VERSION_LEGACY;
+    rec.peer_id[0] = (uint8_t)(tag + 1);
+    rec.frame.type = AETHER_DATA;
+    rec.frame.payload_len = 3;
+    rec.frame.causal_root[16] = tag;
+    rec.payload_len = 3;
+    const uint8_t payload[] = "xyz";
+    crypto_generichash_state st;
+    crypto_generichash_init(&st, NULL, 0, AETHER_HASH_SIZE);
+    crypto_generichash_update(&st, (const uint8_t *)&rec,
+                              offsetof(AetherJournalRecordV1, digest));
+    crypto_generichash_update(&st, payload, sizeof(payload) - 1);
+    crypto_generichash_final(&st, rec.digest, sizeof(rec.digest));
+    AetherMessageID id = {{0}};
+    id.bytes[0] = tag;
+    char path[512];
+    if (aether_journal_path(&node, &id, rec.peer_id, path, sizeof(path)) != 0)
+        return -1;
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return -1;
+    int rc = aether_write_all_fd(fd, (const uint8_t *)&rec, sizeof(rec));
+    if (rc == 0) rc = aether_write_all_fd(fd, payload, sizeof(payload) - 1);
+    if (rc == 0) rc = fsync(fd);
+    close(fd);
+    (void)now;
+    return rc;
+}
+
 int main(void)
 {
     if (sodium_init() < 0) return 1;
@@ -52,6 +88,7 @@ int main(void)
     /* Expired records and records created in the future (clock rollback) fail closed. */
     if (put_record(root, 0x61, now - AETHER_DELIVERY_TIMEOUT_MS - 10,
                    now - 10, now - 5, 1) != 0) return 7;
+    if (put_legacy_record(root, 0x81, now) != 0) return 10;
     if (put_record(root, 0x71, now + 1000,
                    now + 1000 + AETHER_DELIVERY_TIMEOUT_MS,
                    now + 1500, 0) != 0) return 8;
@@ -59,8 +96,17 @@ int main(void)
     static AetherNode second;
     memset(&second, 0, sizeof(second));
     snprintf(second.delivery_dir, sizeof(second.delivery_dir), "%s", root);
-    if (aether_journal_load(&second) != 0 || second.pending_delivery_count != 1)
+    if (aether_journal_load(&second) != 0 || second.pending_delivery_count != 2)
         return 9;
+    bool saw_legacy = false;
+    for (size_t i = 0; i < AETHER_MAX_PENDING_DELIVERIES; i++) {
+        AetherPendingDelivery *item = &second.pending_deliveries[i];
+        if (item->used && item->id.bytes[0] == 0x81 &&
+            item->created_wall_ms >= now &&
+            item->expires_wall_ms - item->created_wall_ms == AETHER_DELIVERY_TIMEOUT_MS)
+            saw_legacy = true;
+    }
+    if (!saw_legacy) return 11;
 
     for (size_t i = 0; i < AETHER_MAX_PENDING_DELIVERIES; i++) {
         AetherPendingDelivery *item = &recovered.pending_deliveries[i];
