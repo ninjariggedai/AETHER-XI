@@ -843,13 +843,19 @@ static int aether_endpoint_store(AetherNode *n,
                                  const char *address, uint8_t dial_failures,
                                  uint64_t next_dial_wall_ms)
 {
-    if (!n->endpoint_dir[0] || !aether_endpoint_address_valid(address) ||
-        aether_endpoint_dir_validate(n->endpoint_dir) != 0) {
+    if (!n->endpoint_dir[0] || !aether_endpoint_address_valid(address)) {
         errno = EINVAL;
         return -1;
     }
-    char path[512], temp[560], suffix[17];
-    if (aether_endpoint_path(n, node_id, path, sizeof(path)) != 0) return -1;
+    int dfd = aether_open_private_dir(n->endpoint_dir);
+    if (dfd < 0) return -1;
+    char hex[AETHER_NODE_ID_SIZE * 2 + 1], name[AETHER_NODE_ID_SIZE * 2 + 10];
+    char temp[AETHER_NODE_ID_SIZE * 2 + 32], suffix[17];
+    sodium_bin2hex(hex, sizeof(hex), node_id, AETHER_NODE_ID_SIZE);
+    int used = snprintf(name, sizeof(name), "%s.endpoint", hex);
+    if (used <= 0 || (size_t)used >= sizeof(name)) {
+        close(dfd); errno = ENAMETOOLONG; return -1;
+    }
     AetherEndpointRecord rec;
     memset(&rec, 0, sizeof(rec));
     rec.magic = AETHER_ENDPOINT_MAGIC;
@@ -864,35 +870,40 @@ static int aether_endpoint_store(AetherNode *n,
     uint8_t nonce[8];
     randombytes_buf(nonce, sizeof(nonce));
     sodium_bin2hex(suffix, sizeof(suffix), nonce, sizeof(nonce));
-    int used = snprintf(temp, sizeof(temp), "%s.tmp-%s", path, suffix);
-    if (used <= 0 || (size_t)used >= sizeof(temp)) { errno = ENAMETOOLONG; return -1; }
-    int fd = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
-    if (fd < 0) return -1;
+    used = snprintf(temp, sizeof(temp), "%s.tmp-%s", name, suffix);
+    if (used <= 0 || (size_t)used >= sizeof(temp)) {
+        close(dfd); errno = ENAMETOOLONG; return -1;
+    }
+    int fd = openat(dfd, temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) { int saved = errno; close(dfd); errno = saved; return -1; }
     int rc = aether_write_all_fd(fd, (const uint8_t *)&rec, sizeof(rec));
     if (rc == 0 && fsync(fd) != 0) rc = -1;
     int saved = errno;
     if (close(fd) != 0 && rc == 0) { rc = -1; saved = errno; }
-    if (rc == 0 && rename(temp, path) != 0) { rc = -1; saved = errno; }
-    if (rc == 0) {
-        int dfd = open(n->endpoint_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (dfd < 0 || fsync(dfd) != 0) { rc = -1; saved = errno; }
-        if (dfd >= 0) close(dfd);
+    if (rc == 0 && renameat(dfd, temp, dfd, name) != 0) {
+        rc = -1; saved = errno;
     }
-    if (rc != 0) { unlink(temp); errno = saved; return -1; }
+    if (rc == 0 && fsync(dfd) != 0) { rc = -1; saved = errno; }
+    if (rc != 0) (void)unlinkat(dfd, temp, 0);
+    if (close(dfd) != 0 && rc == 0) { rc = -1; saved = errno; }
+    if (rc != 0) { errno = saved ? saved : EIO; return -1; }
     return 0;
 }
 
 static int aether_endpoint_load(AetherNode *n)
 {
-    if (aether_endpoint_dir_validate(n->endpoint_dir) != 0) return -1;
-    DIR *dir = opendir(n->endpoint_dir);
-    if (!dir) return errno == ENOENT ? 0 : -1;
+    int dfd = aether_open_private_dir(n->endpoint_dir);
+    if (dfd < 0) return errno == ENOENT ? 0 : -1;
+    int scanfd = dup(dfd);
+    if (scanfd < 0) { int saved = errno; close(dfd); errno = saved; return -1; }
+    DIR *dir = fdopendir(scanfd);
+    if (!dir) { int saved = errno; close(scanfd); close(dfd); errno = saved; return -1; }
     struct dirent *ent;
     size_t scanned = 0;
     size_t loaded = 0;
     while ((ent = readdir(dir)) != NULL) {
         if (++scanned > AETHER_DHT_BUCKETS * AETHER_DHT_K * 4u) {
-            closedir(dir); errno = E2BIG; return -1;
+            closedir(dir); close(dfd); errno = E2BIG; return -1;
         }
         size_t name_len = strlen(ent->d_name);
         if (name_len != AETHER_NODE_ID_SIZE * 2 + sizeof(".endpoint") - 1 ||
@@ -902,10 +913,7 @@ static int aether_endpoint_load(AetherNode *n)
         if (sodium_hex2bin(filename_id, sizeof(filename_id), ent->d_name,
                            AETHER_NODE_ID_SIZE * 2, NULL, NULL, NULL) != 0)
             continue;
-        char path[512];
-        int used = snprintf(path, sizeof(path), "%s/%s", n->endpoint_dir, ent->d_name);
-        if (used <= 0 || (size_t)used >= sizeof(path)) continue;
-        int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        int fd = openat(dfd, ent->d_name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
         if (fd < 0) continue;
         AetherEndpointRecord rec;
         AetherEndpointRecordV1 legacy;
@@ -939,7 +947,7 @@ static int aether_endpoint_load(AetherNode *n)
                     rec.version == AETHER_ENDPOINT_VERSION &&
                     sodium_memcmp(rec.node_id, filename_id, sizeof(filename_id)) == 0 &&
                     sodium_memcmp(rec.node_id, n->identity.public_key, AETHER_NODE_ID_SIZE) != 0 &&
-                    memchr(rec.address, '\0', sizeof(rec.address)) != NULL &&
+                    memchr(rec.address, '\\0', sizeof(rec.address)) != NULL &&
                     aether_endpoint_address_valid(rec.address);
         }
         uint8_t digest[AETHER_HASH_SIZE];
@@ -955,7 +963,7 @@ static int aether_endpoint_load(AetherNode *n)
         close(fd);
         if (valid) {
             if (++loaded > AETHER_DHT_BUCKETS * AETHER_DHT_K) {
-                closedir(dir); errno = E2BIG; return -1;
+                closedir(dir); close(dfd); errno = E2BIG; return -1;
             }
             aether_dht_insert(n, rec.node_id, rec.address, true);
             size_t bucket = aether_dht_bucket_index(n->identity.public_key, rec.node_id);
@@ -963,10 +971,10 @@ static int aether_endpoint_load(AetherNode *n)
                 AetherDHTContact *contact = &n->dht_buckets[bucket].contacts[ci];
                 if (sodium_memcmp(contact->node_id, rec.node_id, AETHER_NODE_ID_SIZE) != 0)
                     continue;
+                uint8_t persisted_failures = legacy_format ? 0 : rec.dial_failures;
+                uint64_t persisted_deadline = 0;
                 if (!legacy_format) {
                     uint64_t wall_now = aether_wall_ms();
-                    uint64_t persisted_deadline = 0;
-                    uint8_t persisted_failures = rec.dial_failures;
                     if (rec.next_dial_wall_ms >= wall_now &&
                         rec.next_dial_wall_ms - wall_now <= 300000ULL) {
                         persisted_deadline = rec.next_dial_wall_ms;
@@ -977,18 +985,19 @@ static int aether_endpoint_load(AetherNode *n)
                          * The latter also bounds behavior after wall-clock rollback. */
                         persisted_failures = 0;
                     }
-                    contact->dial_failures = persisted_failures;
-                    contact->next_dial_wall_ms = persisted_deadline;
-                    if (aether_endpoint_store(n, contact->node_id, contact->address,
-                                              persisted_failures, persisted_deadline) != 0)
-                        fprintf(stderr, "[dht] cooldown recovery persistence failed: %s\\n",
-                                strerror(errno));
                 }
+                contact->dial_failures = persisted_failures;
+                contact->next_dial_wall_ms = persisted_deadline;
+                if (legacy_format &&
+                    aether_endpoint_store(n, contact->node_id, contact->address, 0, 0) != 0)
+                    fprintf(stderr, "[dht] legacy endpoint migration failed: %s\\n",
+                            strerror(errno));
                 break;
             }
         }
     }
     closedir(dir);
+    close(dfd);
     return 0;
 }
 
