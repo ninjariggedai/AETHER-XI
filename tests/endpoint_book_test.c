@@ -43,6 +43,32 @@ int main(void)
     }
     if (!restored) return 6;
 
+    /* A failed authenticated dial persists both failure count and cooldown. */
+    size_t trusted_bucket = aether_dht_bucket_index(node.identity.public_key, trusted);
+    AetherDHTContact *trusted_contact = NULL;
+    for (size_t i = 0; i < node.dht_buckets[trusted_bucket].count; i++)
+        if (sodium_memcmp(node.dht_buckets[trusted_bucket].contacts[i].node_id,
+                          trusted, sizeof(trusted)) == 0)
+            trusted_contact = &node.dht_buckets[trusted_bucket].contacts[i];
+    if (!trusted_contact) return 21;
+    aether_dht_note_dial_failure(&node, trusted);
+    uint64_t cooldown = trusted_contact->next_dial_wall_ms;
+    if (trusted_contact->dial_failures != 1 || cooldown <= aether_wall_ms() ||
+        cooldown - aether_wall_ms() > 300000ULL) return 22;
+    memset(node.dht_buckets, 0, sizeof(node.dht_buckets));
+    if (aether_endpoint_load(&node) != 0) return 23;
+    trusted_contact = NULL;
+    for (size_t i = 0; i < node.dht_buckets[trusted_bucket].count; i++)
+        if (sodium_memcmp(node.dht_buckets[trusted_bucket].contacts[i].node_id,
+                          trusted, sizeof(trusted)) == 0)
+            trusted_contact = &node.dht_buckets[trusted_bucket].contacts[i];
+    if (!trusted_contact || trusted_contact->dial_failures != 1 ||
+        trusted_contact->next_dial_wall_ms != cooldown ||
+        trusted_contact->next_dial_ms <= aether_now_ms()) return 24;
+    aether_dht_note_authenticated(&node, trusted);
+    if (trusted_contact->dial_failures != 0 || trusted_contact->next_dial_wall_ms != 0)
+        return 25;
+
     /* A gossip update must not replace the restored authenticated endpoint. */
     aether_dht_insert(&node, trusted, "203.0.113.9:9999", false);
     restored = false;
@@ -85,7 +111,7 @@ int main(void)
      * Reject permissive modes and directory symlinks on both load and store. */
     if (chmod(dir, 0755) != 0) return 14;
     if (aether_endpoint_load(&node) == 0) return 15;
-    if (aether_endpoint_store(&node, trusted, "192.0.2.10:4100") == 0) return 16;
+    if (aether_endpoint_store(&node, trusted, "192.0.2.10:4100", 0, 0) == 0) return 16;
     if (chmod(dir, 0700) != 0) return 17;
     char link_dir[512];
     snprintf(link_dir, sizeof(link_dir), "%s-link", dir);
