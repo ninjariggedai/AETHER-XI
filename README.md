@@ -15,7 +15,7 @@ The current GitHub Actions workflows have successfully:
 - Started a native node, initialized its identity, exercised its CLI, and verified clean shutdown.
 - Started three native processes, authenticated one sender with two peers, broadcast encrypted DATA to both, and verified both peers returned ACKs echoing the same message identifier.
 
-These are meaningful baseline and two-node smoke tests, not a security audit or production-readiness claim. Fault-injection, replay/duplicate testing, malformed-frame fuzzing, sustained-load testing, broader platform coverage, and independent review remain open.
+These are meaningful baseline and two-node smoke tests, not a security audit or production-readiness claim. A deterministic dropped-ACK test now exercises retransmission and receiver duplicate suppression. Durable restart recovery, reconnect fault coverage, replay/malformed-frame fuzzing, sustained-load testing, broader platform coverage, and independent review remain open.
 
 The recovered legacy HTML preview contains hard-coded demonstration peers, counters, identity text, and event entries. It is retained as source material but is not published as an operational dashboard. No synthetic network state should be presented as real.
 
@@ -29,7 +29,7 @@ The recovered legacy HTML preview contains hard-coded demonstration peers, count
 - `docs/protocol.md` — current frame layout and delivery-identifier behavior.
 - `docs/identity.md` — visual identity and asset usage.
 - `docs/assets/aether-mark.svg` — scalable AETHER XI signature mark.
-- `tests/multi_peer_smoke.py` — three-process multi-peer encrypted-broadcast and ACK-correlation integration test.
+- `tests/multi_peer_smoke.py` — three-process multi-peer encrypted-broadcast and ACK-correlation test, plus a dropped-ACK retransmission test.
 - `tests/protocol_decode_test.c` — native frame decoder boundary tests.
 - `tests/bridge_http_smoke.py` — real-node HTTP bridge smoke test.
 - `.github/workflows/native-ci.yml` — native build, startup, syntax, and two-node checks.
