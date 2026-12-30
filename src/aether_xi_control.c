@@ -1777,7 +1777,9 @@ static void aether_handle_frame(AetherNode *n, AetherPeer *p,
                 memcpy(ack.source, n->identity.public_key, AETHER_NODE_ID_SIZE);
                 memcpy(ack.dest, f->source, AETHER_NODE_ID_SIZE);
                 memcpy(ack.causal_root + 16, mid.bytes, sizeof(mid.bytes));
-                aether_peer_send_frame(n, p, &ack, NULL);
+                const uint8_t ack_marker = 1; /* force AEAD authentication of ACK header */
+                ack.payload_len = sizeof(ack_marker);
+                aether_peer_send_frame(n, p, &ack, &ack_marker);
             }
             n->frames_dropped++;
             free(decrypted);
@@ -1801,7 +1803,9 @@ static void aether_handle_frame(AetherNode *n, AetherPeer *p,
                 memcpy(ack.source, n->identity.public_key, AETHER_NODE_ID_SIZE);
                 memcpy(ack.dest, f->source, AETHER_NODE_ID_SIZE);
                 memcpy(ack.causal_root + 16, mid.bytes, sizeof(mid.bytes));
-                aether_peer_send_frame(n, p, &ack, NULL);
+                const uint8_t ack_marker = 1; /* force AEAD authentication of ACK header */
+                ack.payload_len = sizeof(ack_marker);
+                aether_peer_send_frame(n, p, &ack, &ack_marker);
             }
         }
         if (!local || broadcast)
@@ -1811,6 +1815,17 @@ static void aether_handle_frame(AetherNode *n, AetherPeer *p,
     }
 
     if (f->type == AETHER_ACK) {
+        /* ACK metadata lives in the fixed header. Require a non-empty AEAD-
+         * protected marker so source, destination and delivery ID are
+         * authenticated too; zero-payload ACK headers were forgeable. */
+        if (plain_len != 1 || plain[0] != 1 ||
+            sodium_memcmp(f->source, p->node_id, AETHER_NODE_ID_SIZE) != 0 ||
+            sodium_memcmp(f->dest, n->identity.public_key, AETHER_NODE_ID_SIZE) != 0) {
+            n->deliveries_unmatched_acks++;
+            n->frames_dropped++;
+            free(decrypted);
+            return;
+        }
         char src[17], message_id[33];
         AetherMessageID id;
         memcpy(id.bytes, f->causal_root + 16, sizeof(id.bytes));
