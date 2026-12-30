@@ -257,7 +257,7 @@ static int aether_identity_save(const AetherIdentity *id, const char *path)
 
 static int aether_identity_load(AetherIdentity *id, const char *path)
 {
-    int fd = open(path, O_RDONLY);
+    int fd = open(path, O_RDONLY | O_NOFOLLOW);
     if (fd < 0)
         return -1;
     ssize_t r = read(fd, id, sizeof(*id));
@@ -984,9 +984,12 @@ static int aether_journal_load(AetherNode *n)
         int fd = open(path, O_RDONLY);
         if (fd < 0) continue;
         AetherJournalRecord rec;
+        struct stat file_stat;
         ssize_t got = read(fd, &rec, sizeof(rec));
-        if (got != (ssize_t)sizeof(rec) || rec.magic != AETHER_JOURNAL_MAGIC ||
-            rec.version != AETHER_JOURNAL_VERSION || rec.payload_len > AETHER_DELIVERY_MAX_PAYLOAD) {
+        if (fstat(fd, &file_stat) != 0 || !S_ISREG(file_stat.st_mode) ||
+            got != (ssize_t)sizeof(rec) || rec.magic != AETHER_JOURNAL_MAGIC ||
+            rec.version != AETHER_JOURNAL_VERSION || rec.payload_len > AETHER_DELIVERY_MAX_PAYLOAD ||
+            file_stat.st_size != (off_t)sizeof(rec) + (off_t)rec.payload_len) {
             close(fd); continue;
         }
         uint8_t *payload = malloc(rec.payload_len ? rec.payload_len : 1);
