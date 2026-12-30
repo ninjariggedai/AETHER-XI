@@ -339,6 +339,7 @@ typedef enum {
 typedef struct {
     int fd;
     char address[160];
+    char advertised_address[160]; /* remote listen endpoint, retained until AUTH succeeds */
     uint8_t node_id[AETHER_NODE_ID_SIZE];
     bool identified;
     bool has_expected_node_id; /* outbound DHT dial: bind endpoint to advertised identity */
@@ -1921,11 +1922,8 @@ static void aether_handle_frame(AetherNode *n, AetherPeer *p,
                                 wall + 600000ULL, 128,
                                 wall, wall + 600000ULL);
         }
-        {
-            char dial_addr[160];
-            aether_dht_dial_address(p->address, ntohs(h->listen_port), dial_addr, sizeof(dial_addr));
-            aether_dht_insert(n, p->node_id, dial_addr);
-        }
+        aether_dht_dial_address(p->address, ntohs(h->listen_port),
+                                p->advertised_address, sizeof(p->advertised_address));
 
         if (f->type == AETHER_HELLO) {
             aether_send_hello(n, p, true);
@@ -1949,8 +1947,11 @@ static void aether_handle_frame(AetherNode *n, AetherPeer *p,
             return;
         }
         p->state = PEER_AUTHENTICATED;
-        aether_send_auth(n, p, true);
+        if (aether_send_auth(n, p, true) != 0)
+            return;
         p->state = PEER_ESTABLISHED;
+        if (p->advertised_address[0])
+            aether_dht_insert(n, p->node_id, p->advertised_address);
 
         char id[17];
         aether_hex(p->node_id, 8, id, sizeof(id));
@@ -1967,6 +1968,8 @@ static void aether_handle_frame(AetherNode *n, AetherPeer *p,
             return;
         }
         p->state = PEER_ESTABLISHED;
+        if (p->advertised_address[0])
+            aether_dht_insert(n, p->node_id, p->advertised_address);
         char id[17];
         aether_hex(p->node_id, 8, id, sizeof(id));
         printf("[secure] %s %s\\n", id, p->address);
