@@ -30,11 +30,15 @@ def reader():
 threading.Thread(target=reader,daemon=True).start()
 
 def send(cmd, wait=0.25):
-    with lock:
-        before=len(output)
-        node.stdin.write(cmd.strip()+'\n'); node.stdin.flush()
-    time.sleep(wait)
-    with lock: return output[before:]
+    # Serialize each CLI request and its output window. The native CLI has no
+    # request IDs, so concurrent HTTP callers must not interleave commands.
+    with command_lock:
+        with lock:
+            before=len(output)
+            if node.poll() is not None: return ['node process is not running']
+            node.stdin.write(cmd.strip()+'\\n'); node.stdin.flush()
+        time.sleep(wait)
+        with lock: return output[before:]
 
 def stats():
     lines=send('stats',0.12)
@@ -80,7 +84,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ('/','/index.html'):
             try: data=UI.read_bytes()
             except: self._send_headers(404,'text/plain'); self.wfile.write(b'UI not found'); return
-            self.headers(200,'text/html; charset=utf-8'); self.wfile.write(data); return
+            self._send_headers(200,'text/html; charset=utf-8'); self.wfile.write(data); return
         if self.path=='/api/status': data=stats()
         elif self.path=='/api/peers': data=peer_list()
         elif self.path=='/api/routes': data=route_list()
@@ -89,11 +93,21 @@ class Handler(BaseHTTPRequestHandler):
         else: self.headers(404); self.wfile.write(b'{"error":"not found"}'); return
         self.headers(); self.wfile.write(json.dumps(data).encode())
     def do_POST(self):
-        if self.path!='/api/command': self.headers(404); self.wfile.write(b'{"error":"not found"}'); return
-        n=int(self.headers_in.get('Content-Length','0'))
-        try: body=json.loads(self.rfile.read(n)); c=str(body.get('command',''))
-        except Exception: self.headers(400); self.wfile.write(b'{"error":"bad json"}'); return
-        self.headers(); self.wfile.write(json.dumps({'output':command(c)}).encode())
+        if self.path!='/api/command': self._send_headers(404); self.wfile.write(b'{"error":"not found"}'); return
+        origin=self.headers.get('Origin')
+        host=self.headers.get('Host','')
+        if origin and origin not in ('http://'+host, 'http://localhost:'+str(PORT), 'http://127.0.0.1:'+str(PORT)):
+            self._send_headers(403); self.wfile.write(b'{"error":"origin rejected"}'); return
+        try:
+            n=int(self.headers.get('Content-Length','0'))
+            if n < 1 or n > 8192: raise ValueError('invalid content length')
+            body=json.loads(self.rfile.read(n))
+            if not isinstance(body,dict): raise ValueError('JSON object required')
+            c=body.get('command','')
+            if not isinstance(c,str) or len(c)>4096: raise ValueError('invalid command')
+        except (ValueError, TypeError, json.JSONDecodeError):
+            self._send_headers(400); self.wfile.write(b'{"error":"bad request"}'); return
+        self._send_headers(); self.wfile.write(json.dumps({'output':command(c)}).encode())
 
 srv=ThreadingHTTPServer((HOST,PORT),Handler)
 print(f'AETHER browser bridge: http://{HOST}:{PORT}/')
