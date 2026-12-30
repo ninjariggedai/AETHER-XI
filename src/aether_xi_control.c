@@ -1437,7 +1437,7 @@ static void aether_journal_cleanup_temps(DIR *dir)
         const char *name = ent->d_name;
         size_t len = strlen(name);
         const char *marker = strstr(name, ".pending.tmp-");
-        if (!marker || marker != name + 49 || len != 49 + 12 + 16) continue;
+        if (!marker || marker != name + 49 || len != 49 + 13 + 16) continue;
         /* 32 hex message-id, '-', 16 hex peer prefix, marker, 16 hex nonce. */
         bool valid = name[32] == '-' &&
                      memcmp(marker, ".pending.tmp-", 13) == 0;
