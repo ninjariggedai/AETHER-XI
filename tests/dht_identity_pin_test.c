@@ -40,6 +40,48 @@ int main(void)
     if (!aether_peer_identity_matches_expected(&peer, actual))
         return 4; /* operator-entered bootstrap has no pre-pinned identity */
 
+
+    /* AUTH_OK is the responder's proof of identity. A claimed HELLO identity
+     * must not become an established session until this signature verifies. */
+    AetherPeer responder;
+    memset(&responder, 0, sizeof(responder));
+    responder.fd = -1;
+    responder.state = PEER_HELLO_SENT;
+    uint8_t secret[AETHER_SIGN_SECRET_SIZE];
+    if (crypto_sign_keypair(responder.node_id, secret) != 0)
+        return 6;
+    responder.identified = true;
+    for (size_t i = 0; i < sizeof(responder.remote_ephemeral); i++)
+        responder.remote_ephemeral[i] = (uint8_t)(i + 3);
+    for (size_t i = 0; i < sizeof(responder.remote_history_root); i++)
+        responder.remote_history_root[i] = (uint8_t)(i + 91);
+
+    uint8_t transcript[AETHER_NODE_ID_SIZE + AETHER_EPHEMERAL_PUBLIC + AETHER_HASH_SIZE];
+    memcpy(transcript, responder.node_id, AETHER_NODE_ID_SIZE);
+    memcpy(transcript + AETHER_NODE_ID_SIZE, responder.remote_ephemeral, AETHER_EPHEMERAL_PUBLIC);
+    memcpy(transcript + AETHER_NODE_ID_SIZE + AETHER_EPHEMERAL_PUBLIC,
+           responder.remote_history_root, AETHER_HASH_SIZE);
+    AetherAuthPayload auth;
+    unsigned long long sig_len = 0;
+    if (crypto_sign_detached(auth.signature, &sig_len, transcript, sizeof(transcript), secret) != 0)
+        return 7;
+
+    AetherFrame auth_ok;
+    aether_frame_init(&auth_ok, AETHER_AUTH_OK);
+    auth_ok.payload_len = sizeof(auth);
+    memset(&node, 0, sizeof(node));
+    aether_handle_frame(&node, &responder, &auth_ok, (const uint8_t *)&auth);
+    if (responder.state != PEER_ESTABLISHED || responder.send_failed)
+        return 8;
+
+    responder.state = PEER_HELLO_SENT;
+    responder.send_failed = false;
+    auth.signature[0] ^= 0x80;
+    memset(&node, 0, sizeof(node));
+    aether_handle_frame(&node, &responder, &auth_ok, (const uint8_t *)&auth);
+    if (responder.state == PEER_ESTABLISHED || !responder.send_failed)
+        return 9;
+
     puts("PASS: DHT outbound identity pins accept the expected key and reject substitution.");
     return 0;
 }
