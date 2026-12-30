@@ -30,6 +30,7 @@ The recovered legacy HTML preview contains hard-coded demonstration peers, count
 - `docs/identity.md` — visual identity and asset usage.
 - `docs/assets/aether-mark.svg` — scalable AETHER XI signature mark.
 - `tests/multi_peer_smoke.py` — three-process multi-peer encrypted-broadcast and ACK-correlation integration test.
+- `tests/protocol_decode_test.c` — native frame decoder boundary tests.
 - `tests/bridge_http_smoke.py` — real-node HTTP bridge smoke test.
 - `.github/workflows/native-ci.yml` — native build, startup, syntax, and two-node checks.
 - `.github/workflows/pages.yml` — Pages deployment workflow.
