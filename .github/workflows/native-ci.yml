@@ -24,6 +24,11 @@ jobs:
         run: |
           cc -O2 -std=c11 -Wall -Wextra -pthread src/aether_xi_control.c -o aether_xi $(pkg-config --cflags --libs libsodium) -pthread
 
+      - name: Test private identity storage and fail-closed recovery
+        run: |
+          cc -O1 -g -std=c11 -Wall -Wextra -pthread tests/identity_storage_test.c -o /tmp/aether-identity-test $(pkg-config --cflags --libs libsodium) -pthread
+          /tmp/aether-identity-test
+
       - name: Test native frame decoder boundaries
         run: |
           cc -O1 -g -std=c11 -Wall -Wextra -pthread tests/protocol_decode_test.c -o /tmp/aether-protocol-test $(pkg-config --cflags --libs libsodium) -pthread
