@@ -1783,6 +1783,26 @@ static int aether_pending_prepare(AetherNode *n, AetherPeer *peer,
     return 0;
 }
 
+/* Reserve a retry in durable state before any bytes of the retransmission
+ * are written. A crash after this commit may consume an attempt that never
+ * reached the peer, but recovery cannot replay an uncounted attempt. */
+static int aether_pending_reserve_retry(AetherNode *n, AetherPendingDelivery *pending)
+{
+    if (!pending || !pending->used || pending->retries >= AETHER_DELIVERY_MAX_RETRIES) {
+        errno = EALREADY;
+        return -1;
+    }
+    uint64_t wall_now = aether_wall_ms();
+    uint64_t mono_now = aether_now_ms();
+    pending->retries++;
+    pending->next_retry_wall_ms = wall_now + AETHER_DELIVERY_RETRY_BASE_MS;
+    pending->next_retry_ms = mono_now + AETHER_DELIVERY_RETRY_BASE_MS;
+    /* Keep the increment in memory on failure. A post-rename sync failure
+     * leaves disk state uncertain; rolling back could undercount a committed
+     * reservation. In either case, do not transmit without a confirmed commit. */
+    return aether_journal_store(n, pending);
+}
+
 static int aether_peer_send_frame(AetherNode *n, AetherPeer *p,
                                   const AetherFrame *f, const uint8_t *payload)
 {
@@ -1865,6 +1885,27 @@ static int aether_peer_send_frame(AetherNode *n, AetherPeer *p,
         return -1;
     }
 
+    if (pending_status > 0) {
+        AetherMessageID id;
+        memcpy(id.bytes, wire.causal_root + 16, sizeof(id.bytes));
+        AetherPendingDelivery *pending = NULL;
+        for (size_t i = 0; i < AETHER_MAX_PENDING_DELIVERIES; i++) {
+            AetherPendingDelivery *candidate = &n->pending_deliveries[i];
+            if (candidate->used && aether_message_id_equal(&candidate->id, &id) &&
+                sodium_memcmp(candidate->peer_id, p->node_id, AETHER_NODE_ID_SIZE) == 0) {
+                pending = candidate;
+                break;
+            }
+        }
+        if (!pending || aether_pending_reserve_retry(n, pending) != 0) {
+            int saved = errno ? errno : EIO;
+            if (encrypted) { sodium_memzero(encrypted, body_len); free(encrypted); }
+            fprintf(stderr, "[delivery] retry reservation failed; refusing retransmission\\n");
+            errno = saved;
+            return -1;
+        }
+    }
+
     int res = aether_send_all(p->fd, header, sizeof(header));
     if (res == 0 && body_len)
         res = aether_send_all(p->fd, body, body_len);
@@ -1885,14 +1926,10 @@ static int aether_peer_send_frame(AetherNode *n, AetherPeer *p,
                 AetherPendingDelivery *pending = &n->pending_deliveries[i];
                 if (pending->used && aether_message_id_equal(&pending->id, &id) &&
                     sodium_memcmp(pending->peer_id, p->node_id, AETHER_NODE_ID_SIZE) == 0) {
-                    pending->retries++;
-                    pending->next_retry_wall_ms = aether_wall_ms() + AETHER_DELIVERY_RETRY_BASE_MS;
-                    if (aether_journal_store(n, pending) != 0)
-                        fprintf(stderr, "[delivery] retry metadata persistence failed; journal may replay an earlier attempt\\n");
                     n->deliveries_retried++;
                     char retry_id[33];
                     aether_hex(pending->id.bytes, sizeof(pending->id.bytes), retry_id, sizeof(retry_id));
-                    fprintf(stderr, "[retry] id=%s peer=%02x%02x%02x%02x attempt=%u\\n",
+                    fprintf(stderr, "[retry] id=%s peer=%02x%02x%02x%02x reserved-attempt=%u\\n",
                             retry_id, p->node_id[0], p->node_id[1], p->node_id[2],
                             p->node_id[3], pending->retries);
                     break;
