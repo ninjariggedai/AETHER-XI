@@ -1047,7 +1047,19 @@ static int aether_peer_send_frame(AetherNode *n, AetherPeer *p,
 {
     uint8_t header[sizeof(AetherFrame)];
     f->sequence = ++n->sequence;
-    memcpy(f->causal_root, n->identity.history_root, AETHER_HASH_SIZE);
+    /*
+     * DATA and ACK share a 128-bit delivery identifier in the second half of
+     * causal_root. Preserve it end-to-end; the first half retains a compact
+     * causal-history prefix. Other frame types keep the full history root.
+     */
+    if (f->type == AETHER_DATA || f->type == AETHER_ACK) {
+        uint8_t message_id[16];
+        memcpy(message_id, f->causal_root + 16, sizeof(message_id));
+        memcpy(f->causal_root, n->identity.history_root, 16);
+        memcpy(f->causal_root + 16, message_id, sizeof(message_id));
+    } else {
+        memcpy(f->causal_root, n->identity.history_root, AETHER_HASH_SIZE);
+    }
 
     uint32_t plain_len = f->payload_len; /* original, pre-encryption length */
     bool should_encrypt = p->session.established && plain_len &&
@@ -1645,6 +1657,15 @@ static void aether_handle_frame(AetherNode *n, AetherPeer *p,
         AetherMessageID mid;
         memcpy(mid.bytes, f->causal_root + 16, 16); /* simple reuse */
         if (aether_seen_before(n, &mid)) {
+            /* A retransmission may be the sender recovering a lost ACK. */
+            if (f->flags & AETHER_FLAG_ACK_REQUEST) {
+                AetherFrame ack;
+                aether_frame_init(&ack, AETHER_ACK);
+                memcpy(ack.source, n->identity.public_key, AETHER_NODE_ID_SIZE);
+                memcpy(ack.dest, f->source, AETHER_NODE_ID_SIZE);
+                memcpy(ack.causal_root + 16, mid.bytes, sizeof(mid.bytes));
+                aether_peer_send_frame(n, p, &ack, NULL);
+            }
             n->frames_dropped++;
             free(decrypted);
             return;
@@ -1666,6 +1687,7 @@ static void aether_handle_frame(AetherNode *n, AetherPeer *p,
                 aether_frame_init(&ack, AETHER_ACK);
                 memcpy(ack.source, n->identity.public_key, AETHER_NODE_ID_SIZE);
                 memcpy(ack.dest, f->source, AETHER_NODE_ID_SIZE);
+                memcpy(ack.causal_root + 16, mid.bytes, sizeof(mid.bytes));
                 aether_peer_send_frame(n, p, &ack, NULL);
             }
         }
@@ -1676,9 +1698,11 @@ static void aether_handle_frame(AetherNode *n, AetherPeer *p,
     }
 
     if (f->type == AETHER_ACK) {
-        char src[17];
+        char src[17], message_id[33];
         aether_hex(f->source, 8, src, sizeof(src));
-        printf("[ack] %s\n", src);
+        sodium_bin2hex(message_id, sizeof(message_id), f->causal_root + 16, 16);
+        printf("[ack] %s id=%s\n", src, message_id);
+        fflush(stdout);
     }
 
     free(decrypted);
@@ -2005,6 +2029,10 @@ static void aether_command_send(AetherNode *n, const char *target, const char *m
     memcpy(f.source, n->identity.public_key, AETHER_NODE_ID_SIZE);
     f.flags = AETHER_FLAG_ACK_REQUEST | AETHER_FLAG_CAUSAL;
     f.payload_len = (uint32_t)strlen(msg);
+    char message_id[33];
+    sodium_bin2hex(message_id, sizeof(message_id), f.causal_root + 16, 16);
+    printf("[send] id=%s\n", message_id);
+    fflush(stdout);
 
     if (strcmp(target, "all") == 0) {
         f.flags |= AETHER_FLAG_BROADCAST;
