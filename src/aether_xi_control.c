@@ -3,6 +3,7 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <inttypes.h>
 #include <netdb.h>
@@ -500,6 +501,7 @@ typedef struct {
     AetherPendingDelivery pending_deliveries[AETHER_MAX_PENDING_DELIVERIES];
     size_t pending_delivery_count;
     size_t pending_delivery_bytes;
+    char delivery_dir[256];
     uint64_t deliveries_retried;
     uint64_t deliveries_acked;
     uint64_t deliveries_expired;
@@ -892,6 +894,144 @@ static bool aether_seen_before(AetherNode *n, const AetherMessageID *id,
     return false;
 }
 
+#define AETHER_JOURNAL_MAGIC 0x4158444au
+#define AETHER_JOURNAL_VERSION 1u
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t reserved;
+    uint8_t peer_id[AETHER_NODE_ID_SIZE];
+    AetherFrame frame;
+    uint32_t payload_len;
+    uint8_t digest[AETHER_HASH_SIZE];
+} AetherJournalRecord;
+
+static int aether_write_all_fd(int fd, const uint8_t *data, size_t len)
+{
+    while (len) {
+        ssize_t n = write(fd, data, len);
+        if (n > 0) { data += n; len -= (size_t)n; continue; }
+        if (n < 0 && errno == EINTR) continue;
+        return -1;
+    }
+    return 0;
+}
+
+static int aether_journal_path(AetherNode *n, const AetherMessageID *id,
+                               const uint8_t peer[AETHER_NODE_ID_SIZE],
+                               char *out, size_t out_len)
+{
+    char mid[33], pid[17];
+    sodium_bin2hex(mid, sizeof(mid), id->bytes, sizeof(id->bytes));
+    sodium_bin2hex(pid, sizeof(pid), peer, 8);
+    int used = snprintf(out, out_len, "%s/%s-%s.pending", n->delivery_dir, mid, pid);
+    return used > 0 && (size_t)used < out_len ? 0 : -1;
+}
+
+static int aether_journal_store(AetherNode *n, const AetherPendingDelivery *p)
+{
+    char path[512], temp[560];
+    if (aether_journal_path(n, &p->id, p->peer_id, path, sizeof(path)) != 0) return -1;
+    AetherJournalRecord rec;
+    memset(&rec, 0, sizeof(rec));
+    rec.magic = AETHER_JOURNAL_MAGIC;
+    rec.version = AETHER_JOURNAL_VERSION;
+    memcpy(rec.peer_id, p->peer_id, sizeof(rec.peer_id));
+    rec.frame = p->frame;
+    rec.payload_len = (uint32_t)p->payload_len;
+    crypto_generichash_state st;
+    crypto_generichash_init(&st, NULL, 0, AETHER_HASH_SIZE);
+    crypto_generichash_update(&st, (const uint8_t *)&rec, offsetof(AetherJournalRecord, digest));
+    if (p->payload_len) crypto_generichash_update(&st, p->payload, p->payload_len);
+    crypto_generichash_final(&st, rec.digest, sizeof(rec.digest));
+    snprintf(temp, sizeof(temp), "%s.tmp-%ld", path, (long)getpid());
+    int fd = open(temp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return -1;
+    int ok = aether_write_all_fd(fd, (const uint8_t *)&rec, sizeof(rec)) == 0 &&
+             aether_write_all_fd(fd, p->payload, p->payload_len) == 0 && fsync(fd) == 0;
+    int saved = errno;
+    close(fd);
+    if (!ok || rename(temp, path) != 0) { unlink(temp); errno = saved; return -1; }
+    int dfd = open(n->delivery_dir, O_RDONLY | O_DIRECTORY);
+    if (dfd >= 0) { (void)fsync(dfd); close(dfd); }
+    return 0;
+}
+
+static void aether_journal_remove(AetherNode *n, const AetherMessageID *id,
+                                  const uint8_t peer[AETHER_NODE_ID_SIZE])
+{
+    char path[512];
+    if (aether_journal_path(n, id, peer, path, sizeof(path)) == 0) {
+        if (unlink(path) == 0) {
+            int dfd = open(n->delivery_dir, O_RDONLY | O_DIRECTORY);
+            if (dfd >= 0) { (void)fsync(dfd); close(dfd); }
+        }
+    }
+}
+
+static int aether_journal_load(AetherNode *n)
+{
+    DIR *dir = opendir(n->delivery_dir);
+    if (!dir) return errno == ENOENT ? 0 : -1;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        if (!strstr(ent->d_name, ".pending")) continue;
+        char path[512];
+        int pn = snprintf(path, sizeof(path), "%s/%s", n->delivery_dir, ent->d_name);
+        if (pn <= 0 || (size_t)pn >= sizeof(path)) continue;
+        int fd = open(path, O_RDONLY);
+        if (fd < 0) continue;
+        AetherJournalRecord rec;
+        ssize_t got = read(fd, &rec, sizeof(rec));
+        if (got != (ssize_t)sizeof(rec) || rec.magic != AETHER_JOURNAL_MAGIC ||
+            rec.version != AETHER_JOURNAL_VERSION || rec.payload_len > AETHER_DELIVERY_MAX_PAYLOAD) {
+            close(fd); continue;
+        }
+        uint8_t *payload = malloc(rec.payload_len ? rec.payload_len : 1);
+        if (!payload) { close(fd); closedir(dir); return -1; }
+        size_t off = 0;
+        while (off < rec.payload_len) {
+            ssize_t nr = read(fd, payload + off, rec.payload_len - off);
+            if (nr > 0) off += (size_t)nr;
+            else if (nr < 0 && errno == EINTR) continue;
+            else break;
+        }
+        close(fd);
+        uint8_t digest[AETHER_HASH_SIZE];
+        crypto_generichash_state st;
+        crypto_generichash_init(&st, NULL, 0, sizeof(digest));
+        crypto_generichash_update(&st, (const uint8_t *)&rec, offsetof(AetherJournalRecord, digest));
+        if (off == rec.payload_len && rec.frame.type == AETHER_DATA &&
+            rec.frame.payload_len == rec.payload_len) {
+            if (rec.payload_len) crypto_generichash_update(&st, payload, rec.payload_len);
+            crypto_generichash_final(&st, digest, sizeof(digest));
+        } else memset(digest, 0, sizeof(digest));
+        if (off != rec.payload_len || sodium_memcmp(digest, rec.digest, sizeof(digest)) != 0 ||
+            n->pending_delivery_count >= AETHER_MAX_PENDING_DELIVERIES ||
+            n->pending_delivery_bytes + rec.payload_len > AETHER_DELIVERY_MAX_BYTES) {
+            sodium_memzero(payload, rec.payload_len); free(payload); continue;
+        }
+        AetherPendingDelivery *p = NULL;
+        for (size_t i = 0; i < AETHER_MAX_PENDING_DELIVERIES; i++)
+            if (!n->pending_deliveries[i].used) { p = &n->pending_deliveries[i]; break; }
+        if (!p) { sodium_memzero(payload, rec.payload_len); free(payload); continue; }
+        memset(p, 0, sizeof(*p));
+        memcpy(p->id.bytes, rec.frame.causal_root + 16, 16);
+        memcpy(p->peer_id, rec.peer_id, sizeof(p->peer_id));
+        p->frame = rec.frame;
+        p->payload = payload;
+        p->payload_len = rec.payload_len;
+        p->created_ms = aether_now_ms();
+        p->next_retry_ms = p->created_ms + AETHER_DELIVERY_RETRY_BASE_MS;
+        p->used = true;
+        n->pending_delivery_count++;
+        n->pending_delivery_bytes += p->payload_len;
+    }
+    closedir(dir);
+    return 0;
+}
+
 static bool aether_pending_ack(AetherNode *n, const AetherMessageID *id,
                                const uint8_t peer_id[AETHER_NODE_ID_SIZE])
 {
@@ -899,6 +1039,7 @@ static bool aether_pending_ack(AetherNode *n, const AetherMessageID *id,
         AetherPendingDelivery *pending = &n->pending_deliveries[i];
         if (pending->used && aether_message_id_equal(&pending->id, id) &&
             sodium_memcmp(pending->peer_id, peer_id, AETHER_NODE_ID_SIZE) == 0) {
+            aether_journal_remove(n, &pending->id, pending->peer_id);
             pending->used = false;
             n->pending_delivery_count--;
             if (pending->payload) {
@@ -1257,6 +1398,8 @@ static int aether_peer_send_frame(AetherNode *n, AetherPeer *p,
                             pending->used = true;
                             n->pending_delivery_count++;
                             n->pending_delivery_bytes += plain_len;
+                            if (aether_journal_store(n, pending) != 0)
+                                fprintf(stderr, "[delivery] journal write failed; restart recovery unavailable for this message\\n");
                         } else {
                             fprintf(stderr, "[delivery] retry queue allocation failed; no retries for this message\n");
                         }
@@ -2498,6 +2641,19 @@ int main(int argc, char **argv)
         perror("listen");
         return 1;
     }
+    snprintf(node.delivery_dir, sizeof(node.delivery_dir), "%s/deliveries-%s", AETHER_IDENTITY_DIR, argv[1]);
+    if (mkdir(AETHER_IDENTITY_DIR, 0700) < 0 && errno != EEXIST) {
+        perror("identity directory"); return 1;
+    }
+    if (mkdir(node.delivery_dir, 0700) < 0 && errno != EEXIST) {
+        perror("delivery journal directory"); return 1;
+    }
+    if (aether_journal_load(&node) != 0) {
+        fprintf(stderr, "delivery journal recovery failed\\n"); return 1;
+    }
+    if (node.pending_delivery_count)
+        fprintf(stderr, "[delivery] recovered %zu pending message(s) from journal\\n", node.pending_delivery_count);
+
     node.listen_port = (uint16_t)strtoul(argv[1], NULL, 10);
 
     char identity[17];
