@@ -13,7 +13,7 @@ The current GitHub Actions workflows have successfully:
 - Compiled the C node against libsodium on a GitHub Linux runner.
 - Checked Python bridge syntax, launcher syntax, and inline browser JavaScript syntax.
 - Started a native node, initialized its identity, exercised its CLI, and verified clean shutdown.
-- Started two native processes, verified their authenticated session establishment, sent an encrypted DATA payload, and observed an ACK.
+- Started three native processes, authenticated one sender with two peers, broadcast encrypted DATA to both, and verified both peers returned ACKs echoing the same message identifier.
 
 These are meaningful baseline and two-node smoke tests, not a security audit or production-readiness claim. Fault-injection, replay/duplicate testing, malformed-frame fuzzing, sustained-load testing, broader platform coverage, and independent review remain open.
 
@@ -29,7 +29,7 @@ The recovered legacy HTML preview contains hard-coded demonstration peers, count
 - `docs/protocol.md` — current frame layout and delivery-identifier behavior.
 - `docs/identity.md` — visual identity and asset usage.
 - `docs/assets/aether-mark.svg` — scalable AETHER XI signature mark.
-- `tests/two_node_smoke.py` — two-process authenticated encrypted-delivery smoke test.
+- `tests/two_node_smoke.py` — three-process multi-peer encrypted-broadcast and ACK-correlation integration test.
 - `tests/bridge_http_smoke.py` — real-node HTTP bridge smoke test.
 - `.github/workflows/native-ci.yml` — native build, startup, syntax, and two-node checks.
 - `.github/workflows/pages.yml` — Pages deployment workflow.
