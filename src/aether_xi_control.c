@@ -1831,7 +1831,7 @@ static int aether_dht_send_find_node_reply(AetherNode *n, AetherPeer *p,
  * mesh actually grows instead of just accumulating addresses we never use. */
 static bool aether_dht_contact_is_dialable(const AetherDHTContact *contact)
 {
-    return contact && contact->authenticated_endpoint && contact->address[0] != '\\0';
+    return contact && contact->authenticated_endpoint && contact->address[0] != '\0';
 }
 
 static void aether_dht_bootstrap_round(AetherNode *n)
@@ -1861,7 +1861,7 @@ static void aether_dht_bootstrap_round(AetherNode *n)
                 break;
             }
         }
-        if (already_connected || closest[i].address[0] == '\0')
+        if (already_connected || !aether_dht_contact_is_dialable(&closest[i]))
             continue;
 
         char host[128], port[16];
