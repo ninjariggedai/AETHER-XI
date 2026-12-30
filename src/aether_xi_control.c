@@ -1404,6 +1404,8 @@ static int aether_journal_load(AetherNode *n)
         bool time_valid = rec.created_wall_ms > 0 &&
             rec.expires_wall_ms >= rec.created_wall_ms &&
             rec.expires_wall_ms - rec.created_wall_ms <= AETHER_DELIVERY_TIMEOUT_MS &&
+            rec.next_retry_wall_ms >= rec.created_wall_ms &&
+            rec.next_retry_wall_ms <= rec.expires_wall_ms &&
             wall_now >= rec.created_wall_ms && wall_now < rec.expires_wall_ms;
         if (off != rec.payload_len ||
             sodium_memcmp(digest, rec.digest, sizeof(digest)) != 0 ||
@@ -1855,7 +1857,8 @@ static int aether_peer_send_frame(AetherNode *n, AetherPeer *p,
                     sodium_memcmp(pending->peer_id, p->node_id, AETHER_NODE_ID_SIZE) == 0) {
                     pending->retries++;
                     pending->next_retry_wall_ms = aether_wall_ms() + AETHER_DELIVERY_RETRY_BASE_MS;
-                    (void)aether_journal_store(n, pending);
+                    if (aether_journal_store(n, pending) != 0)
+                        fprintf(stderr, "[delivery] retry metadata persistence failed; journal may replay an earlier attempt\\n");
                     n->deliveries_retried++;
                     char retry_id[33];
                     aether_hex(pending->id.bytes, sizeof(pending->id.bytes), retry_id, sizeof(retry_id));
@@ -2866,7 +2869,8 @@ static void aether_maintenance(AetherNode *n)
             if (delay > 16000ULL) delay = 16000ULL;
             pending->next_retry_ms = now + delay;
             pending->next_retry_wall_ms = aether_wall_ms() + delay;
-            (void)aether_journal_store(n, pending);
+            if (aether_journal_store(n, pending) != 0)
+                fprintf(stderr, "[delivery] retry deadline persistence failed\\n");
         }
     }
 
