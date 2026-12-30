@@ -15,7 +15,7 @@ The current GitHub Actions workflows have successfully:
 - Started a native node, initialized its identity, exercised its CLI, and verified clean shutdown.
 - Started three native processes, authenticated one sender with two peers, broadcast encrypted DATA to both, and verified both peers returned ACKs echoing the same message identifier.
 
-These are meaningful baseline and two-node smoke tests, not a security audit or production-readiness claim. A deterministic dropped-ACK test now exercises retransmission and receiver duplicate suppression. Durable restart recovery, reconnect fault coverage, replay/malformed-frame fuzzing, sustained-load testing, broader platform coverage, and independent review remain open.
+These are meaningful baseline and two-node smoke tests, not a security audit or production-readiness claim. Deterministic dropped-ACK tests exercise retransmission and receiver duplicate suppression. Sender journal recovery is tested across sender restart and reauthentication; receiver inbox persistence is tested for restart deduplication and corruption rejection. Automatic authenticated reconnect, persisted retry/expiry metadata, broader replay and malformed-frame fuzzing, sustained-load testing, broader platform coverage, and independent review remain open.
 
 The recovered legacy HTML preview contains hard-coded demonstration peers, counters, identity text, and event entries. It is retained as source material but is not published as an operational dashboard. No synthetic network state should be presented as real.
 
