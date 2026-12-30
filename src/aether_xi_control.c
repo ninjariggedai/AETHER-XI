@@ -1866,6 +1866,21 @@ static bool aether_peer_identity_matches_expected(const AetherPeer *p,
            sodium_memcmp(p->expected_node_id, node_id, AETHER_NODE_ID_SIZE) == 0;
 }
 
+/* Both AUTH and AUTH_OK must prove possession of the identity claimed in
+ * HELLO. The signed transcript binds that identity to its ephemeral key and
+ * advertised history root from this connection's handshake. */
+static bool aether_peer_auth_signature_valid(const AetherPeer *p,
+                                              const AetherAuthPayload *auth)
+{
+    uint8_t transcript[AETHER_NODE_ID_SIZE + AETHER_EPHEMERAL_PUBLIC + AETHER_HASH_SIZE];
+    memcpy(transcript, p->node_id, AETHER_NODE_ID_SIZE);
+    memcpy(transcript + AETHER_NODE_ID_SIZE, p->remote_ephemeral, AETHER_EPHEMERAL_PUBLIC);
+    memcpy(transcript + AETHER_NODE_ID_SIZE + AETHER_EPHEMERAL_PUBLIC,
+           p->remote_history_root, AETHER_HASH_SIZE);
+    return crypto_sign_verify_detached(auth->signature, transcript, sizeof(transcript),
+                                        p->node_id) == 0;
+}
+
 static void aether_handle_frame(AetherNode *n, AetherPeer *p,
                                 AetherFrame *f, const uint8_t *payload)
 {
@@ -1928,15 +1943,9 @@ static void aether_handle_frame(AetherNode *n, AetherPeer *p,
             return;
         }
         const AetherAuthPayload *a = (const AetherAuthPayload *)payload;
-        uint8_t transcript[AETHER_NODE_ID_SIZE + AETHER_EPHEMERAL_PUBLIC + AETHER_HASH_SIZE];
-        memcpy(transcript, p->node_id, AETHER_NODE_ID_SIZE);
-        memcpy(transcript + AETHER_NODE_ID_SIZE, p->remote_ephemeral, AETHER_EPHEMERAL_PUBLIC);
-        memcpy(transcript + AETHER_NODE_ID_SIZE + AETHER_EPHEMERAL_PUBLIC,
-               p->remote_history_root, AETHER_HASH_SIZE);
-
-        if (crypto_sign_verify_detached(a->signature, transcript, sizeof(transcript),
-                                        p->node_id) != 0) {
+        if (!aether_peer_auth_signature_valid(p, a)) {
             n->frames_dropped++;
+            p->send_failed = true;
             return;
         }
         p->state = PEER_AUTHENTICATED;
@@ -1951,10 +1960,16 @@ static void aether_handle_frame(AetherNode *n, AetherPeer *p,
     }
 
     if (f->type == AETHER_AUTH_OK) {
+        if (f->payload_len != sizeof(AetherAuthPayload) ||
+            !aether_peer_auth_signature_valid(p, (const AetherAuthPayload *)payload)) {
+            n->frames_dropped++;
+            p->send_failed = true;
+            return;
+        }
         p->state = PEER_ESTABLISHED;
         char id[17];
         aether_hex(p->node_id, 8, id, sizeof(id));
-        printf("[secure] %s %s\n", id, p->address);
+        printf("[secure] %s %s\\n", id, p->address);
         return;
     }
 
