@@ -49,6 +49,11 @@ jobs:
           cc -O1 -g -std=c11 -Wall -Wextra -pthread tests/endpoint_book_test.c -o /tmp/aether-endpoint-book-test $(pkg-config --cflags --libs libsodium) -pthread
           /tmp/aether-endpoint-book-test
 
+      - name: Test bounded authenticated DHT reconnect backoff
+        run: |
+          cc -O1 -g -std=c11 -Wall -Wextra -pthread tests/dht_reconnect_test.c -o /tmp/aether-dht-reconnect-test $(pkg-config --cflags --libs libsodium) -pthread
+          /tmp/aether-dht-reconnect-test
+
       - name: Test write-ahead journal failure blocks delivery admission
         run: |
           cc -O1 -g -std=c11 -Wall -Wextra -pthread tests/journal_write_failure_test.c -o /tmp/aether-journal-write-test $(pkg-config --cflags --libs libsodium) -pthread
