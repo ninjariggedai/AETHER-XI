@@ -29,7 +29,7 @@ For `AETHER_DATA` and `AETHER_ACK`, bytes 16–31 of the 32-byte `causal_root` f
 
 - The sender creates the identifier when initializing the DATA frame.
 - The send path preserves it while writing the first 16 bytes of the field from the local history-root prefix.
-- The receiver copies the identifier into its ACK.
+- The receiver copies the identifier into its ACK. ACKs carry a one-byte marker payload so the session AEAD authenticates the entire fixed header (including source, destination, and delivery identifier); zero-payload ACKs would leave those header fields unauthenticated.
 - The sender prints the identifier on send and ACK receipt, allowing the current three-process integration test to assert an exact match from both directly connected peers.
 - A duplicate DATA frame with the same identifier from the same authenticated immediate peer is dropped from application delivery but causes another ACK when ACK was requested. The receiver's in-memory seen cache is scoped by authenticated peer identity plus message ID, so an unrelated peer cannot suppress another peer's delivery. This permits a future retry implementation to recover from a lost ACK without delivering the same payload twice within the receiver's current per-peer seen-ID window.
 
@@ -44,7 +44,7 @@ When an established peer session is present and a frame has a non-empty payload,
 ## Delivery semantics today
 
 - DATA is encrypted on established peer sessions.
-- ACKs are currently sent to the peer from which the DATA frame was received; multi-hop end-to-end acknowledgement routing is not established by the current smoke test.
+- ACKs are sent to the peer from which the DATA frame was received, carry an AEAD-protected marker, and are checked against the authenticated peer identity and local destination; multi-hop end-to-end acknowledgement routing is not established by the current smoke test.
 - Broadcast DATA can produce multiple peer ACKs, each echoing the same message identifier.
 - The current three-process multi-peer integration test verifies one sender broadcasting to two directly connected peers. It does not establish multi-hop end-to-end acknowledgement routing.
 
