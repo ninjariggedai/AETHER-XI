@@ -2,7 +2,7 @@
 
 ## Status
 
-This is the design contract for the next transport increment. It is not a claim that retries, persistence, or end-to-end receipts are implemented. The current implementation remains an in-memory, direct-peer ACK tracker with a 60-second expiry window.
+This is the design contract for the next transport increment. It is not a claim that retries, persistence, or end-to-end receipts are implemented. The current implementation has a bounded direct-peer pending-delivery table and a local write-ahead journal. Pending DATA payloads are journaled and synced before first transmission, removed after a matching authenticated ACK, and loaded at startup. Retry scheduling is in-memory and only retransmits over an already-established session whose authenticated identity matches the recorded destination. There is no endpoint book or automatic reconnect path, so journal recovery does not by itself guarantee eventual delivery. The 60-second expiry window currently restarts from recovery time because creation/expiry timestamps are not persisted.
 
 ## 1. Delivery scope and terminology
 
@@ -88,7 +88,9 @@ Unmatched, duplicate, late, and wrong-peer ACKs must be counted separately. ACK 
 
 Set explicit limits for pending record count, total payload bytes, maximum payload size, retry attempts, per-peer queued bytes, and total queued bytes. Apply admission control before allocation. Wipe retained payloads before freeing them. Avoid unbounded retry queues when a peer remains offline.
 
-The initial increment is deliberately memory-only. A later durable outbox must use a versioned journal with checksummed records, atomic commit boundaries, fsync policy, bounded recovery, corruption handling, compaction, and explicit retention. A hash chain alone is not adversarial tamper protection.
+A local write-ahead journal is now implemented for pending direct-peer DATA. Each record contains a versioned frame, authenticated destination identity, payload, and an unkeyed BLAKE2b digest. The record is written to a unique temporary file, fsynced, atomically renamed, and followed by a containing-directory fsync attempt before the first send. Recovery rejects malformed lengths, unsupported versions, non-regular files, trailing data, and digest mismatches; journal opens reject symlinks. A matching authenticated ACK removes the record and syncs the directory. Temporary files use exclusive creation and a random suffix.
+
+This journal provides crash recovery of pending payloads, but it is not a complete durable-delivery guarantee. The digest detects accidental corruption, not a malicious writer able to replace both record and digest. Retry count, creation time, expiry, and retry deadline are not persisted; after restart the retry budget and 60-second lifetime restart. The node has no durable authenticated endpoint book or reconnect scheduler, so recovered records can resume only when the exact destination identity is already connected. Journal compaction, stale temporary-file cleanup, strict directory ownership/mode verification, and explicit disk-full recovery remain open work. A future hardened outbox must address these limits before advertising durable eventual delivery.
 
 ## 9. Required tests before enabling retries
 
