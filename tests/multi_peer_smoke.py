@@ -241,6 +241,12 @@ def retry_after_lost_ack(binary: str) -> None:
                                  + sender.snapshot() + "\nReceiver:\n" + receiver.snapshot())
             marker = "AETHER_XI_RETRY_AFTER_DROPPED_ACK"
             sender.command("send all " + marker)
+            if not sender.wait_for("[send] id=", 5):
+                raise SystemExit("Sender did not emit a delivery ID:\n" + sender.snapshot())
+            match = re.search(r"\[send\] id=([0-9a-f]{32})", sender.snapshot())
+            if not match:
+                raise SystemExit("Sender emitted a malformed delivery ID:\n" + sender.snapshot())
+            message_id = match.group(1)
             if not receiver.wait_for(marker, 8):
                 raise SystemExit("Retry-test receiver did not decrypt initial DATA:\n"
                                  + receiver.snapshot())
