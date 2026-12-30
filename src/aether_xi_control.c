@@ -3645,6 +3645,9 @@ int main(int argc, char **argv)
     if (mkdir(node.inbox_dir, 0700) < 0 && errno != EEXIST) {
         perror("durable inbox directory"); return 1;
     }
+    int inbox_dfd = aether_open_private_dir(node.inbox_dir);
+    if (inbox_dfd < 0) { perror("unsafe durable inbox directory"); return 1; }
+    close(inbox_dfd);
     snprintf(node.endpoint_dir, sizeof(node.endpoint_dir), "%s/endpoints-%s", AETHER_IDENTITY_DIR, argv[1]);
     if (mkdir(node.endpoint_dir, 0700) < 0 && errno != EEXIST) {
         perror("authenticated endpoint directory"); return 1;
