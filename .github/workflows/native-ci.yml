@@ -74,6 +74,11 @@ jobs:
           cc -O1 -g -std=c11 -Wall -Wextra -pthread tests/retry_reservation_test.c -o /tmp/aether-retry-reservation-test $(pkg-config --cflags --libs libsodium) -pthread
           /tmp/aether-retry-reservation-test
 
+      - name: Test journal filesystem failure boundaries
+        run: |
+          cc -O1 -g -std=c11 -Wall -Wextra -pthread tests/journal_fault_injection_test.c -o /tmp/aether-journal-fault-test $(pkg-config --cflags --libs libsodium) -pthread
+          /tmp/aether-journal-fault-test
+
       - name: Test durable delivery retry and expiry metadata
         run: |
           cc -O1 -g -std=c11 -Wall -Wextra -pthread tests/journal_metadata_test.c -o /tmp/aether-journal-metadata-test $(pkg-config --cflags --libs libsodium) -pthread
