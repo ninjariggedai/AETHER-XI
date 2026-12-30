@@ -101,7 +101,7 @@ jobs:
           PY
 
       - name: Test three-node multi-peer encrypted delivery and ACK correlation
-        run: python3 tests/two_node_smoke.py
+        run: python3 tests/multi_peer_smoke.py
 
       - name: Test local HTTP bridge endpoints
         run: python3 tests/bridge_http_smoke.py
