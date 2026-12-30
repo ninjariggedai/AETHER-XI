@@ -1818,7 +1818,8 @@ static void aether_handle_frame(AetherNode *n, AetherPeer *p,
         /* ACK metadata lives in the fixed header. Require a non-empty AEAD-
          * protected marker so source, destination and delivery ID are
          * authenticated too; zero-payload ACK headers were forgeable. */
-        if (plain_len != 1 || plain[0] != 1 ||
+        if (!(f->flags & AETHER_FLAG_ENCRYPTED) ||
+            plain_len != 1 || plain[0] != 1 ||
             sodium_memcmp(f->source, p->node_id, AETHER_NODE_ID_SIZE) != 0 ||
             sodium_memcmp(f->dest, n->identity.public_key, AETHER_NODE_ID_SIZE) != 0) {
             n->deliveries_unmatched_acks++;
