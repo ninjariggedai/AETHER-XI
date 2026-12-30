@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import socket
 import subprocess
 import tempfile
@@ -102,13 +103,24 @@ def main() -> None:
 
             marker = "AETHER_XI_TWO_NODE_DELIVERY_CHECK"
             b.command("send all " + marker)
+            if not b.wait_for("[send] id=", 5):
+                raise SystemExit("Node B did not emit a delivery message ID:\n" + b.snapshot())
+            match = re.search(r"\\[send\\] id=([0-9a-f]{32})", b.snapshot())
+            if not match:
+                raise SystemExit("Node B emitted a malformed delivery message ID:\n" + b.snapshot())
+            message_id = match.group(1)
             if not a.wait_for(marker, 8):
                 raise SystemExit("Encrypted payload was not observed by Node A.\nA:\n"
                                  + a.snapshot() + "\nB:\n" + b.snapshot())
             if not b.wait_for("[ack]", 8):
                 raise SystemExit("Node B did not observe an ACK.\nA:\n"
                                  + a.snapshot() + "\nB:\n" + b.snapshot())
-            print("PASS: two native nodes authenticated, exchanged encrypted DATA, and observed ACK.")
+            if f"[ack]" not in b.snapshot() or f"id={message_id}" not in b.snapshot().split("[ack]", 1)[-1]:
+                raise SystemExit(
+                    "ACK did not echo the original DATA message ID "
+                    f"{message_id}.\nB:\n" + b.snapshot()
+                )
+            print("PASS: authenticated encrypted delivery and matching 128-bit ACK correlation.")
         finally:
             if b is not None:
                 b.close()
