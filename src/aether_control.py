@@ -19,6 +19,7 @@ def start_node():
 
 node=start_node()
 lock=threading.Lock()
+command_lock=threading.Lock()
 output=[]
 
 def reader():
@@ -73,12 +74,12 @@ def command(c):
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
-    def headers(self,code=200,ctype='application/json'):
-        self.send_response(code); self.send_header('Content-Type',ctype); self.send_header('Cache-Control','no-store'); self.end_headers()
+    def _send_headers(self,code=200,ctype='application/json'):
+        self.send_response(code); self.send_header('Content-Type',ctype); self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff'); self.end_headers()
     def do_GET(self):
         if self.path in ('/','/index.html'):
             try: data=UI.read_bytes()
-            except: self.headers(404,'text/plain'); self.wfile.write(b'UI not found'); return
+            except: self._send_headers(404,'text/plain'); self.wfile.write(b'UI not found'); return
             self.headers(200,'text/html; charset=utf-8'); self.wfile.write(data); return
         if self.path=='/api/status': data=stats()
         elif self.path=='/api/peers': data=peer_list()
