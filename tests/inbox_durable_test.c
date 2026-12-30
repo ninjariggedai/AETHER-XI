@@ -33,6 +33,14 @@ int main(void)
                             (uint32_t)(sizeof(payload) - 1)) != 1)
         return 4;
 
+    /* Reusing a sender/message ID for different content is a conflict, not
+     * a duplicate: do not ACK a payload that was never durably accepted. */
+    const uint8_t conflicting[] = "different content under the same ID";
+    errno = 0;
+    if (aether_inbox_commit(&restarted, sender, &id, conflicting,
+                            (uint32_t)(sizeof(conflicting) - 1)) != -1 || errno != EIO)
+        return 15;
+
     char path[640];
     if (aether_inbox_path(&restarted, sender, &id, path, sizeof(path)) != 0)
         return 5;
