@@ -54,7 +54,7 @@ When an established peer session is present and a frame has a non-empty payload,
 
 1. Specify version negotiation and backward compatibility before changing the header.
 2. Validate every field and frame-type-specific constraint before dispatch.
-3. Add a retry engine with bounded backoff and explicit cancellation semantics; pending records currently expire without retry.
+3. Add explicit cancellation semantics, packet-loss tests, reconnect recovery tests, and a durable journal for pending deliveries.
 4. Define ACK semantics for routed delivery and distinguish hop acknowledgements from end-to-end receipts.
 5. Add packet-loss, reconnect, session-restart, replay, malformed-frame, and multi-hop tests.
 6. Publish language-neutral wire fixtures and add coverage-guided fuzzing; the deterministic 200,000-case sanitizer smoke test is not a substitute.
