@@ -16,6 +16,7 @@ CI compiles the C source against libsodium, checks Python/shell/browser-JavaScri
 
 ### 1. Transport and protocol
 - Define a versioned, length-bounded wire format with explicit message type, protocol version, sender identity, message identifier, sequence/epoch, and payload length.
+- The reliable-delivery design now specifies per-recipient state, bounded payload ownership, peer-identity-verified reconnect, retry invariants, receiver deduplication, ACK validation, resource limits, and fault-injection gates. It is a design contract only; retry and durable outbox code are not yet implemented. See [reliable delivery design](delivery.md).
 - DATA/ACK frames preserve a 128-bit delivery identifier in bytes 16–31 of the `causal_root` field. ACKs echo that identifier; the sender maintains a bounded in-memory pending table keyed by direct peer identity and message ID, and duplicate DATA can trigger another ACK. Pending records expire after 60 seconds; there is not yet a retry engine, durable outbox, or end-to-end routed receipt state. See [the current wire notes](protocol.md). Reject stale, malformed, oversized, or unauthenticated frames before expensive processing.
 - Specify delivery semantics (best effort, acknowledged, or durable) per message class. Do not imply reliable delivery where it is not implemented.
 - Expand the current three-node broadcast test into protocol conformance tests; add packet loss, duplicate/replay, malformed-frame, reconnect, and multi-node topology tests; add fuzzing.
@@ -44,7 +45,7 @@ CI compiles the C source against libsodium, checks Python/shell/browser-JavaScri
 ## Delivery sequence
 
 1. Reproducible builds and baseline tests.
-2. Versioned protocol specification, message-ID-correlated ACKs, and delivery-state tracking/retries.
+2. Implement the reliable-delivery state machine and bounded retry queue from [delivery.md](delivery.md), with fault-injected reconnect and duplicate tests.
 3. Expand multi-node integration with packet-loss and reconnect fault injection; add session-restart and replay/duplicate scenarios, protocol fixtures, and coverage-guided fuzzing.
 4. Identity lifecycle, trust policy, and capability authorization.
 5. Authenticated control API and structured event model.
