@@ -607,13 +607,6 @@ static int aether_open_private_dir(const char *path)
     return fd;
 }
 
-static int aether_endpoint_dir_validate(const char *path)
-{
-    int fd = aether_open_private_dir(path);
-    if (fd < 0) return -1;
-    return close(fd);
-}
-
 static int aether_endpoint_store(AetherNode *n,
                                  const uint8_t node_id[AETHER_NODE_ID_SIZE],
                                  const char *address, uint8_t dial_failures,
