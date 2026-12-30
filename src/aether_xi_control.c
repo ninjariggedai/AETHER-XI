@@ -909,6 +909,8 @@ typedef struct __attribute__((packed)) {
     uint8_t digest[AETHER_HASH_SIZE];
 } AetherJournalRecord;
 
+static int aether_write_all_fd(int fd, const uint8_t *data, size_t len);
+
 #define AETHER_INBOX_MAGIC 0x41584942u /* AXIB */
 #define AETHER_INBOX_VERSION 1u
 
