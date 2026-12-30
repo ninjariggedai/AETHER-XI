@@ -30,7 +30,7 @@ For `AETHER_DATA` and `AETHER_ACK`, bytes 16–31 of the 32-byte `causal_root` f
 - The sender creates the identifier when initializing the DATA frame.
 - The send path preserves it while writing the first 16 bytes of the field from the local history-root prefix.
 - The receiver copies the identifier into its ACK.
-- The sender prints the identifier on send and ACK receipt, allowing the current two-node integration test to assert an exact match.
+- The sender prints the identifier on send and ACK receipt, allowing the current three-process integration test to assert an exact match from both directly connected peers.
 - A duplicate DATA frame with the same identifier is dropped from application delivery but causes another ACK when ACK was requested. This permits a future retry implementation to recover from a lost ACK without delivering the same payload twice within the receiver's current seen-ID window.
 
 **Current sender-side tracking:** the sender now records each locally-originated ACK-requested DATA transmission in a bounded in-memory pending table, keyed by the 128-bit message identifier and the directly connected peer identity. An ACK clears only the matching peer/message record; unrelated or unsolicited ACKs are counted as unmatched. Pending entries expire after 60 seconds and are surfaced in `stats` as pending, acknowledged, expired, and unmatched counts. The three-node test verifies both broadcast ACKs match their respective peer-scoped records.
@@ -52,7 +52,7 @@ When an established peer session is present and a frame has a non-empty payload,
 
 1. Specify version negotiation and backward compatibility before changing the header.
 2. Validate every field and frame-type-specific constraint before dispatch.
-3. Add a bounded pending-delivery table keyed by peer and message identifier.
-4. Add retry timers, expiry, duplicate suppression, and defined ACK semantics for direct and routed delivery.
-5. Add packet loss, duplicate, replay, malformed-frame, reconnect, and multi-hop tests.
-6. Publish language-neutral fixtures and fuzz the decoder.
+3. Add a retry engine with bounded backoff and explicit cancellation semantics; pending records currently expire without retry.
+4. Define ACK semantics for routed delivery and distinguish hop acknowledgements from end-to-end receipts.
+5. Add packet-loss, reconnect, session-restart, replay, malformed-frame, and multi-hop tests.
+6. Publish language-neutral wire fixtures and add coverage-guided fuzzing; the deterministic 200,000-case sanitizer smoke test is not a substitute.
