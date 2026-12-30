@@ -8,9 +8,9 @@ AETHER XI is an experimental peer-to-peer transport and distributed-systems foun
 
 The C node currently contains native networking, peer discovery, routing and DHT-oriented functionality, Ed25519 identity primitives, ChaCha20-Poly1305 encrypted data frames, and command-line operations for peers, routes, objects, agents, identity, statistics, and data operations.
 
-The Python bridge starts a native node process and exposes a loopback HTTP interface for status, peers, routes, logs, and commands. It is a development bridge. It must not be exposed to untrusted networks in its current form: it has no browser authentication or CSRF defense, and command output attribution is timing-based.
+The Python bridge starts a native node process and exposes a loopback HTTP interface for status, peers, routes, logs, and commands. It is a development bridge with bounded command bodies, a same-origin check when an Origin header is present, and serialized CLI command windows. It still has no user authentication or robust CSRF token, and command output attribution remains timing-based rather than request-correlated.
 
-A successful CI run has compiled the C source against libsodium and passed Python and shell syntax checks. This does not establish runtime correctness, interoperability, or security.
+CI compiles the C source against libsodium, checks Python/shell/browser-JavaScript syntax, exercises native startup and clean shutdown, and runs a two-process smoke test that establishes authenticated sessions, delivers encrypted DATA, and observes an ACK. This does not establish full protocol correctness, interoperability beyond the tested scenario, or security.
 
 ## Architectural direction
 
@@ -18,7 +18,7 @@ A successful CI run has compiled the C source against libsodium and passed Pytho
 - Define a versioned, length-bounded wire format with explicit message type, protocol version, sender identity, message identifier, sequence/epoch, and payload length.
 - Correlate acknowledgements with message identifiers. Reject duplicate, stale, malformed, oversized, or unauthenticated frames before expensive processing.
 - Specify delivery semantics (best effort, acknowledged, or durable) per message class. Do not imply reliable delivery where it is not implemented.
-- Add protocol conformance tests, fuzzing, packet-loss tests, and multi-node integration tests.
+- Expand the current two-node smoke test into protocol conformance tests; add packet loss, duplicate/replay, malformed-frame, reconnect, and multi-node topology tests; add fuzzing.
 
 ### 2. Identity and trust
 - Separate cryptographic identity from authorization. A valid signature proves key possession, not that a peer is trusted or an action is permitted.
@@ -45,7 +45,7 @@ A successful CI run has compiled the C source against libsodium and passed Pytho
 
 1. Reproducible builds and baseline tests.
 2. Protocol specification and message/ACK correctness.
-3. Multi-node integration, fault injection, and fuzzing.
+3. Expand multi-node integration, fault injection, replay/duplicate tests, and fuzzing.
 4. Identity lifecycle, trust policy, and capability authorization.
 5. Authenticated control API and structured event model.
 6. Agent runtime integration and interoperable task delegation.
