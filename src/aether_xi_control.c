@@ -839,6 +839,8 @@ static int aether_endpoint_load(AetherNode *n)
     if (aether_endpoint_dir_validate(n->endpoint_dir) != 0) return -1;
     DIR *dir = opendir(n->endpoint_dir);
     if (!dir) return errno == ENOENT ? 0 : -1;
+    aether_journal_cleanup_temps(dir);
+    rewinddir(dir);
     struct dirent *ent;
     size_t scanned = 0;
     size_t loaded = 0;
@@ -1416,6 +1418,46 @@ static void aether_journal_remove(AetherNode *n, const AetherMessageID *id,
             if (dfd >= 0) { (void)fsync(dfd); close(dfd); }
         }
     }
+}
+
+/* Remove only abandoned journal temp files that match our exact generated
+ * filename shape, are regular files owned by this process, and are at least
+ * 24 hours old. Cleanup is best-effort and bounded; recovery never trusts or
+ * opens these entries as journal records. */
+static void aether_journal_cleanup_temps(DIR *dir)
+{
+    if (!dir) return;
+    int dfd = dirfd(dir);
+    if (dfd < 0) return;
+    const time_t cutoff = time(NULL) - 24 * 60 * 60;
+    unsigned scanned = 0, removed = 0;
+    struct dirent *ent;
+    while (scanned < 8192 && removed < 4096 && (ent = readdir(dir)) != NULL) {
+        scanned++;
+        const char *name = ent->d_name;
+        size_t len = strlen(name);
+        const char *marker = strstr(name, ".pending.tmp-");
+        if (!marker || marker != name + 49 || len != 49 + 12 + 16) continue;
+        /* 32 hex message-id, '-', 16 hex peer prefix, marker, 16 hex nonce. */
+        bool valid = name[32] == '-' &&
+                     memcmp(marker, ".pending.tmp-", 13) == 0;
+        for (size_t i = 0; valid && i < 32; i++)
+            if (!((name[i] >= '0' && name[i] <= '9') ||
+                  (name[i] >= 'a' && name[i] <= 'f'))) valid = false;
+        for (size_t i = 33; valid && i < 49; i++)
+            if (!((name[i] >= '0' && name[i] <= '9') ||
+                  (name[i] >= 'a' && name[i] <= 'f'))) valid = false;
+        for (size_t i = 62; valid && i < 78; i++)
+            if (!((name[i] >= '0' && name[i] <= '9') ||
+                  (name[i] >= 'a' && name[i] <= 'f'))) valid = false;
+        if (!valid) continue;
+        struct stat st;
+        if (fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW) != 0 ||
+            !S_ISREG(st.st_mode) || st.st_uid != geteuid() || st.st_mtime > cutoff)
+            continue;
+        if (unlinkat(dfd, name, 0) == 0) removed++;
+    }
+    if (removed) (void)fsync(dfd);
 }
 
 static int aether_journal_load(AetherNode *n)
