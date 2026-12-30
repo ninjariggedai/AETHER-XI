@@ -79,7 +79,8 @@ An ACK is accepted only when:
 1. the frame arrived on an established authenticated session;
 2. its authenticated peer identity matches the pending destination identity;
 3. the message ID matches a live pending record for that peer;
-4. the frame is valid under the ACK-specific wire rules.
+4. the frame carries the required encrypted marker payload, so its fixed-header metadata is covered by session AEAD;
+5. the frame is valid under the ACK-specific wire rules.
 
 Unmatched, duplicate, late, and wrong-peer ACKs must be counted separately. ACK handling must be idempotent. The current implementation already scopes matching to peer identity and message ID; future record generations must also prevent stale slot reuse.
 
