@@ -36,6 +36,10 @@
 #define AETHER_FLAG_HOLO            (1u << 7)
 #define AETHER_FLAG_AGENT           (1u << 8)
 #define AETHER_FLAG_HYPER_FRAME     (1u << 31)
+#define AETHER_FLAG_KNOWN_MASK      (AETHER_FLAG_ENCRYPTED | AETHER_FLAG_SIGNED | \
+                                      AETHER_FLAG_ACK_REQUEST | AETHER_FLAG_BROADCAST | \
+                                      AETHER_FLAG_CAUSAL | AETHER_FLAG_HOLO | \
+                                      AETHER_FLAG_AGENT | AETHER_FLAG_HYPER_FRAME)
 
 #define AETHER_MAX_PEERS            512
 #define AETHER_MAX_ROUTES           8192
@@ -1003,6 +1007,11 @@ static int aether_frame_decode(const uint8_t in[sizeof(AetherFrame)], AetherFram
     if (f->magic != AETHER_MAGIC)
         return -1;
     if (f->version != AETHER_VERSION)
+        return -1;
+    if (!((f->type >= AETHER_HELLO && f->type <= AETHER_DHT_FIND_NODE_REPLY) ||
+          f->type == AETHER_HYPER_HANDSHAKE))
+        return -1;
+    if (f->flags & ~AETHER_FLAG_KNOWN_MASK)
         return -1;
     if (f->payload_len > AETHER_MAX_PAYLOAD)
         return -1;
