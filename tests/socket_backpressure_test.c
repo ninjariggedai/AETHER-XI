@@ -10,6 +10,8 @@ int main(void)
 {
     if (sodium_init() < 0)
         return 10;
+    static AetherNode test_node;
+    memset(&test_node, 0, sizeof(test_node));
     int pair[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0)
         return 1;
@@ -44,7 +46,7 @@ int main(void)
         return 5;
     }
     memset(frame_payload, 0x5A, frame.payload_len);
-    int frame_result = aether_peer_send_frame(&(AetherNode){0}, &peer,
+    int frame_result = aether_peer_send_frame(&test_node, &peer,
                                                &frame, frame_payload);
     free(frame_payload);
     if (frame_result == 0 || !peer.send_failed) {
