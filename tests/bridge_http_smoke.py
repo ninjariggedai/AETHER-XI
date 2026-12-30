@@ -67,7 +67,8 @@ def main() -> None:
 
             payload = json.dumps({"command": "help"}).encode()
             code, body = request(web_port, "POST", "/api/command", payload,
-                                 {"Content-Type": "application/json"})
+                                 {"Content-Type": "application/json",
+                                  "Origin": f"http://127.0.0.1:{web_port}"})
             if code != 200 or "output" not in json.loads(body):
                 raise SystemExit("Bridge command endpoint failed")
 
@@ -77,7 +78,30 @@ def main() -> None:
             if code != 403:
                 raise SystemExit("Bridge did not reject a foreign Origin")
 
-            print("PASS: bridge serves UI/status, accepts a CLI request, and rejects a foreign Origin.")
+            code, _ = request(web_port, "POST", "/api/command", payload,
+                              {"Content-Type": "application/json"})
+            if code != 403:
+                raise SystemExit("Bridge accepted a write without an Origin header")
+
+            code, _ = request(web_port, "POST", "/api/command", payload,
+                              {"Content-Type": "text/plain",
+                               "Origin": f"http://127.0.0.1:{web_port}"})
+            if code != 415:
+                raise SystemExit("Bridge did not require application/json")
+
+            conn = http.client.HTTPConnection("127.0.0.1", web_port, timeout=2)
+            conn.request("POST", "/api/command", payload,
+                         {"Content-Type": "application/json",
+                          "Origin": f"http://127.0.0.1:{web_port}",
+                          "Host": f"attacker.invalid:{web_port}"})
+            response = conn.getresponse()
+            response.read()
+            conn.close()
+            if response.status != 403:
+                raise SystemExit("Bridge accepted a non-loopback Host header")
+
+            print("PASS: bridge serves UI/status, accepts a same-origin CLI request, "
+                  "and rejects missing/foreign Origin, hostile Host, and non-JSON writes.")
         finally:
             if proc.poll() is None:
                 proc.send_signal(signal.SIGINT)
