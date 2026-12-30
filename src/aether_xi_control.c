@@ -571,6 +571,10 @@ static int aether_endpoint_store(AetherNode *n,
                                  const uint8_t node_id[AETHER_NODE_ID_SIZE],
                                  const char *address);
 static int aether_endpoint_load(AetherNode *n);
+static void aether_dht_note_dial_failure(AetherNode *n,
+                                          const uint8_t node_id[AETHER_NODE_ID_SIZE]);
+static void aether_dht_note_authenticated(AetherNode *n,
+                                           const uint8_t node_id[AETHER_NODE_ID_SIZE]);
 
 /* Forward declaration: defined later (near aether_connect_peer), but the
  * DHT bootstrap round (defined earlier in the file, alongside other
@@ -2099,8 +2103,7 @@ static void aether_dht_bootstrap_round(AetherNode *n)
         aether_dht_send_find_node(n, p, n->identity.public_key);
         queried++;
     }
-
-
+}
 
 /* -------------------------------------------------------------------------- */
 /* Frame handler                                                              */
@@ -2196,6 +2199,7 @@ static void aether_handle_frame(AetherNode *n, AetherPeer *p,
         if (aether_send_auth(n, p, true) != 0)
             return;
         p->state = PEER_ESTABLISHED;
+        aether_dht_note_authenticated(n, p->node_id);
         if (p->advertised_address[0])
             aether_dht_insert(n, p->node_id, p->advertised_address, true);
 
