@@ -10,7 +10,7 @@ The C node currently contains native networking, peer discovery, routing and DHT
 
 The Python bridge starts a native node process and exposes a loopback HTTP interface for status, peers, routes, logs, and commands. It remains a development bridge: it binds to loopback, enforces bounded JSON command bodies, requires an exact loopback Origin/Host pair for browser writes, rejects non-JSON writes, and serializes CLI command windows. It has no user authentication, and command output attribution remains timing-based rather than request-correlated. Origin/Host checks are browser CSRF and DNS-rebinding defenses, not authentication against other local processes.
 
-CI compiles the C source against libsodium, checks Python/shell/browser-JavaScript syntax, tests native frame decoder rejection boundaries, runs a socket backpressure regression that verifies nonblocking writes complete when writable, time out under sustained backpressure, and poison streams after partial frame failure, runs a peer-scoped duplicate-suppression regression, runs 200,000 deterministic randomized/mutated decoder inputs under AddressSanitizer and UndefinedBehaviorSanitizer, exercises native startup and clean shutdown, and runs a three-process test that authenticates one sender with two peers, delivers encrypted broadcast DATA to both, and checks both peer-scoped ACKs echo and match the same delivery identifier. It also exercises the local HTTP bridge's status/UI/command endpoints and rejects missing or foreign Origin, hostile Host, and non-JSON writes. These are targeted regression checks, not full protocol conformance, comprehensive fuzzing, interoperability, or a security certification.
+CI compiles the C source against libsodium, checks Python/shell/browser-JavaScript syntax, tests native frame decoder rejection boundaries, runs a socket backpressure regression that verifies nonblocking writes complete when writable, time out under sustained backpressure, and poison streams after partial frame failure, runs peer-scoped duplicate-suppression, write-ahead journal failure, durable receiver inbox restart/corruption, and journal symlink regressions, runs 200,000 deterministic randomized/mutated decoder inputs under AddressSanitizer and UndefinedBehaviorSanitizer, exercises native startup and clean shutdown, and runs a three-process test that authenticates one sender with two peers, delivers encrypted broadcast DATA to both, and checks both peer-scoped ACKs echo and match the same delivery identifier. It also exercises the local HTTP bridge's status/UI/command endpoints and rejects missing or foreign Origin, hostile Host, and non-JSON writes. These are targeted regression checks, not full protocol conformance, comprehensive fuzzing, interoperability, or a security certification.
 
 ## Architectural direction
 
@@ -23,6 +23,7 @@ CI compiles the C source against libsodium, checks Python/shell/browser-JavaScri
 
 ### 2. Identity and trust
 - Separate cryptographic identity from authorization. A valid signature proves key possession, not that a peer is trusted or an action is permitted.
+- DHT-advertised node IDs and endpoints are currently accepted as discovery hints from an authenticated relay; the advertised identity is not pinned to the subsequent outbound handshake. Do not treat a DHT contact as verified until the dialed peer's authenticated key is compared with the advertised node ID. This identity-binding check is a prerequisite for safe automatic reconnect and must have a wrong-identity-at-old-endpoint regression test.
 - Define key rotation, revocation, peer enrollment, trust policy, and recovery procedures.
 - Use authenticated session establishment and explicit replay protection. Review nonce and key lifecycle invariants before production use.
 
@@ -45,7 +46,7 @@ CI compiles the C source against libsodium, checks Python/shell/browser-JavaScri
 ## Delivery sequence
 
 1. Reproducible builds and baseline tests.
-2. Implement the reliable-delivery state machine and bounded retry queue from [delivery.md](delivery.md), with fault-injected reconnect and duplicate tests.
+2. Complete reliable-delivery hardening from [delivery.md](delivery.md): persisted retry/expiry metadata, authenticated endpoint identity binding, bounded reconnect scheduling, independent broadcast-recipient state, negative ACK tests, and disk/crash fault injection.
 3. Expand multi-node integration with packet-loss and reconnect fault injection; add session-restart and replay/duplicate scenarios, protocol fixtures, and coverage-guided fuzzing.
 4. Identity lifecycle, trust policy, and capability authorization.
 5. Authenticated control API and structured event model.
