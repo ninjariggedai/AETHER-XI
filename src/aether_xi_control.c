@@ -45,6 +45,8 @@
 #define AETHER_MAX_ROUTES           8192
 #define AETHER_MAX_OBJECTS          16384
 #define AETHER_MAX_SEEN             65536
+#define AETHER_MAX_PENDING_DELIVERIES 4096
+#define AETHER_DELIVERY_TIMEOUT_MS  60000ULL
 #define AETHER_MAX_AGENTS           256
 #define AETHER_MAX_FRAME            (2u * 1024u * 1024u)
 #define AETHER_MAX_PAYLOAD          (AETHER_MAX_FRAME - 256u)
@@ -289,6 +291,13 @@ typedef struct {
     uint64_t timestamp_ms;
 } AetherSeenEntry;
 
+typedef struct {
+    AetherMessageID id;
+    uint8_t peer_id[AETHER_NODE_ID_SIZE];
+    uint64_t created_ms;
+    bool used;
+} AetherPendingDelivery;
+
 /* -------------------------------------------------------------------------- */
 /* Session                                                                    */
 /* -------------------------------------------------------------------------- */
@@ -475,6 +484,12 @@ typedef struct {
     AetherSeenEntry seen[AETHER_MAX_SEEN];
     size_t seen_count;
     size_t seen_cursor;
+
+    AetherPendingDelivery pending_deliveries[AETHER_MAX_PENDING_DELIVERIES];
+    size_t pending_delivery_count;
+    uint64_t deliveries_acked;
+    uint64_t deliveries_expired;
+    uint64_t deliveries_unmatched_acks;
 
     AetherCausalCapsule objects[AETHER_MAX_OBJECTS];
     size_t object_count;
@@ -836,6 +851,23 @@ static bool aether_seen_before(AetherNode *n, const AetherMessageID *id)
     return false;
 }
 
+static bool aether_pending_ack(AetherNode *n, const AetherMessageID *id,
+                               const uint8_t peer_id[AETHER_NODE_ID_SIZE])
+{
+    for (size_t i = 0; i < AETHER_MAX_PENDING_DELIVERIES; i++) {
+        AetherPendingDelivery *pending = &n->pending_deliveries[i];
+        if (pending->used && aether_message_id_equal(&pending->id, id) &&
+            sodium_memcmp(pending->peer_id, peer_id, AETHER_NODE_ID_SIZE) == 0) {
+            pending->used = false;
+            n->pending_delivery_count--;
+            n->deliveries_acked++;
+            return true;
+        }
+    }
+    n->deliveries_unmatched_acks++;
+    return false;
+}
+
 static void aether_object_hash(const uint8_t *data, size_t len, uint8_t hash[AETHER_HASH_SIZE])
 {
     crypto_generichash(hash, AETHER_HASH_SIZE, data, len, NULL, 0);
@@ -1134,6 +1166,37 @@ static int aether_peer_send_frame(AetherNode *n, AetherPeer *p,
         n->frames_tx++;
         n->bytes_tx += sizeof(header) + body_len;
         aether_history_fold(&n->identity, header, sizeof(header));
+        /* Track only locally-originated DATA. Forwarders must not claim
+         * ownership of an end-to-end delivery identifier. */
+        if (wire.type == AETHER_DATA && (wire.flags & AETHER_FLAG_ACK_REQUEST) &&
+            p->identified && sodium_memcmp(wire.source, n->identity.public_key,
+                                           AETHER_NODE_ID_SIZE) == 0) {
+            AetherMessageID id;
+            memcpy(id.bytes, wire.causal_root + 16, sizeof(id.bytes));
+            size_t slot = AETHER_MAX_PENDING_DELIVERIES;
+            for (size_t i = 0; i < AETHER_MAX_PENDING_DELIVERIES; i++) {
+                if (n->pending_deliveries[i].used &&
+                    aether_message_id_equal(&n->pending_deliveries[i].id, &id) &&
+                    sodium_memcmp(n->pending_deliveries[i].peer_id, p->node_id,
+                                  AETHER_NODE_ID_SIZE) == 0) {
+                    slot = i;
+                    break;
+                }
+                if (!n->pending_deliveries[i].used && slot == AETHER_MAX_PENDING_DELIVERIES)
+                    slot = i;
+            }
+            if (slot < AETHER_MAX_PENDING_DELIVERIES) {
+                AetherPendingDelivery *pending = &n->pending_deliveries[slot];
+                if (!pending->used)
+                    n->pending_delivery_count++;
+                pending->id = id;
+                memcpy(pending->peer_id, p->node_id, AETHER_NODE_ID_SIZE);
+                pending->created_ms = aether_now_ms();
+                pending->used = true;
+            } else {
+                fprintf(stderr, "[delivery] pending table full; ACK correlation unavailable\n");
+            }
+        }
     }
     return res;
 }
@@ -1709,9 +1772,13 @@ static void aether_handle_frame(AetherNode *n, AetherPeer *p,
 
     if (f->type == AETHER_ACK) {
         char src[17], message_id[33];
+        AetherMessageID id;
+        memcpy(id.bytes, f->causal_root + 16, sizeof(id.bytes));
         aether_hex(f->source, 8, src, sizeof(src));
-        sodium_bin2hex(message_id, sizeof(message_id), f->causal_root + 16, 16);
-        printf("[ack] %s id=%s\n", src, message_id);
+        sodium_bin2hex(message_id, sizeof(message_id), id.bytes, sizeof(id.bytes));
+        bool matched = aether_pending_ack(n, &id, p->node_id);
+        printf("[ack] %s id=%s status=%s pending=%zu\n", src, message_id,
+               matched ? "matched" : "unmatched", n->pending_delivery_count);
         fflush(stdout);
     }
 
@@ -1948,6 +2015,15 @@ static void aether_finish_pending_connect(AetherNode *n, size_t idx, bool timed_
 static void aether_maintenance(AetherNode *n)
 {
     uint64_t now = aether_now_ms();
+
+    for (size_t i = 0; i < AETHER_MAX_PENDING_DELIVERIES; i++) {
+        AetherPendingDelivery *pending = &n->pending_deliveries[i];
+        if (pending->used && now - pending->created_ms >= AETHER_DELIVERY_TIMEOUT_MS) {
+            pending->used = false;
+            n->pending_delivery_count--;
+            n->deliveries_expired++;
+        }
+    }
 
     for (size_t i = 0; i < n->peer_count; ) {
         AetherPeer *p = &n->peers[i];
@@ -2221,6 +2297,9 @@ static void aether_command(AetherNode *n, char *line)
         printf("rx=%" PRIu64 " tx=%" PRIu64 " fwd=%" PRIu64 " drop=%" PRIu64 "\n",
                n->frames_rx, n->frames_tx, n->frames_forwarded, n->frames_dropped);
         printf("bytes-rx=%" PRIu64 " bytes-tx=%" PRIu64 "\n", n->bytes_rx, n->bytes_tx);
+        printf("delivery-pending=%zu acked=%" PRIu64 " expired=%" PRIu64
+               " unmatched-acks=%" PRIu64 "\n", n->pending_delivery_count,
+               n->deliveries_acked, n->deliveries_expired, n->deliveries_unmatched_acks);
     } else if (strcmp(cmd, "quit") == 0 || strcmp(cmd, "exit") == 0) {
         atomic_store(&n->running, false);
     } else if (strcmp(cmd, "help") == 0) {
