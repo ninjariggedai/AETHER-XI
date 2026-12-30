@@ -2266,6 +2266,7 @@ static void aether_maintenance(AetherNode *n)
     for (size_t i = 0; i < AETHER_MAX_PENDING_DELIVERIES; i++) {
         AetherPendingDelivery *pending = &n->pending_deliveries[i];
         if (pending->used && now - pending->created_ms >= AETHER_DELIVERY_TIMEOUT_MS) {
+            aether_journal_remove(n, &pending->id, pending->peer_id);
             pending->used = false;
             n->pending_delivery_count--;
             if (pending->payload) {
