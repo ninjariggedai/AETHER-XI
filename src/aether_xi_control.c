@@ -289,6 +289,7 @@ static bool aether_message_id_equal(const AetherMessageID *a, const AetherMessag
 
 typedef struct {
     AetherMessageID id;
+    uint8_t peer_id[AETHER_NODE_ID_SIZE];
     uint64_t timestamp_ms;
 } AetherSeenEntry;
 
@@ -857,19 +858,23 @@ static AetherPeer *aether_route_lookup(AetherNode *n,
 /* Seen / Objects / Agents                                                    */
 /* -------------------------------------------------------------------------- */
 
-static bool aether_seen_before(AetherNode *n, const AetherMessageID *id)
+static bool aether_seen_before(AetherNode *n, const AetherMessageID *id,
+                               const uint8_t peer_id[AETHER_NODE_ID_SIZE])
 {
     for (size_t i = 0; i < n->seen_count; i++)
-        if (aether_message_id_equal(&n->seen[i].id, id))
+        if (aether_message_id_equal(&n->seen[i].id, id) &&
+            sodium_memcmp(n->seen[i].peer_id, peer_id, AETHER_NODE_ID_SIZE) == 0)
             return true;
 
     uint64_t now = aether_now_ms();
     if (n->seen_count < AETHER_MAX_SEEN) {
         n->seen[n->seen_count].id = *id;
+        memcpy(n->seen[n->seen_count].peer_id, peer_id, AETHER_NODE_ID_SIZE);
         n->seen[n->seen_count].timestamp_ms = now;
         n->seen_count++;
     } else {
         n->seen[n->seen_cursor].id = *id;
+        memcpy(n->seen[n->seen_cursor].peer_id, peer_id, AETHER_NODE_ID_SIZE);
         n->seen[n->seen_cursor].timestamp_ms = now;
         n->seen_cursor = (n->seen_cursor + 1) % AETHER_MAX_SEEN;
     }
@@ -1764,7 +1769,7 @@ static void aether_handle_frame(AetherNode *n, AetherPeer *p,
     if (f->type == AETHER_DATA) {
         AetherMessageID mid;
         memcpy(mid.bytes, f->causal_root + 16, 16); /* simple reuse */
-        if (aether_seen_before(n, &mid)) {
+        if (aether_seen_before(n, &mid, p->node_id)) {
             /* A retransmission may be the sender recovering a lost ACK. */
             if (f->flags & AETHER_FLAG_ACK_REQUEST) {
                 AetherFrame ack;
