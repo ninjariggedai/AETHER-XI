@@ -6,6 +6,29 @@
 
 static AetherNode node;
 
+static int write_legacy_endpoint(AetherNode *n,
+                                   const uint8_t node_id[AETHER_NODE_ID_SIZE],
+                                   const char *address)
+{
+    AetherEndpointRecordV1 rec;
+    memset(&rec, 0, sizeof(rec));
+    rec.magic = AETHER_ENDPOINT_MAGIC;
+    rec.version = AETHER_ENDPOINT_VERSION_LEGACY;
+    memcpy(rec.node_id, node_id, AETHER_NODE_ID_SIZE);
+    snprintf(rec.address, sizeof(rec.address), "%s", address);
+    crypto_generichash(rec.digest, sizeof(rec.digest),
+                       (const uint8_t *)&rec, offsetof(AetherEndpointRecordV1, digest),
+                       NULL, 0);
+    char path[512];
+    if (aether_endpoint_path(n, node_id, path, sizeof(path)) != 0) return -1;
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    int rc = aether_write_all_fd(fd, (const uint8_t *)&rec, sizeof(rec));
+    if (rc == 0) rc = fsync(fd);
+    close(fd);
+    return rc;
+}
+
 int main(void)
 {
     if (sodium_init() < 0) return 1;
@@ -68,6 +91,18 @@ int main(void)
     aether_dht_note_authenticated(&node, trusted);
     if (trusted_contact->dial_failures != 0 || trusted_contact->next_dial_wall_ms != 0)
         return 25;
+
+    /* Legacy endpoint-book v1 records are accepted and rewritten as v2. */
+    uint8_t legacy_id[AETHER_NODE_ID_SIZE] = {0};
+    legacy_id[0] = 0x66;
+    if (write_legacy_endpoint(&node, legacy_id, "192.0.2.66:4660") != 0) return 26;
+    memset(node.dht_buckets, 0, sizeof(node.dht_buckets));
+    if (aether_endpoint_load(&node) != 0) return 27;
+    char legacy_path[512];
+    struct stat legacy_stat;
+    if (aether_endpoint_path(&node, legacy_id, legacy_path, sizeof(legacy_path)) != 0 ||
+        stat(legacy_path, &legacy_stat) != 0 ||
+        legacy_stat.st_size != (off_t)sizeof(AetherEndpointRecord)) return 28;
 
     /* A gossip update must not replace the restored authenticated endpoint. */
     aether_dht_insert(&node, trusted, "203.0.113.9:9999", false);
