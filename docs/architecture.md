@@ -10,7 +10,7 @@ The C node currently contains native networking, peer discovery, routing and DHT
 
 The Python bridge starts a native node process and exposes a loopback HTTP interface for status, peers, routes, logs, and commands. It is a development bridge with bounded command bodies, a same-origin check when an Origin header is present, and serialized CLI command windows. It still has no user authentication or robust CSRF token, and command output attribution remains timing-based rather than request-correlated.
 
-CI compiles the C source against libsodium, checks Python/shell/browser-JavaScript syntax, exercises native startup and clean shutdown, and runs a three-process test that authenticates one sender with two peers, delivers encrypted broadcast DATA to both, and checks both ACKs echo the same delivery identifier. This does not establish full protocol correctness, interoperability beyond the tested scenario, or security.
+CI compiles the C source against libsodium, checks Python/shell/browser-JavaScript syntax, tests native frame decoder rejection boundaries, exercises native startup and clean shutdown, and runs a three-process test that authenticates one sender with two peers, delivers encrypted broadcast DATA to both, and checks both ACKs echo the same delivery identifier. This does not establish full protocol correctness, interoperability beyond the tested scenario, or security.
 
 ## Architectural direction
 
