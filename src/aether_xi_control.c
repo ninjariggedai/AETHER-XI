@@ -946,8 +946,16 @@ static int aether_journal_store(AetherNode *n, const AetherPendingDelivery *p)
     crypto_generichash_update(&st, (const uint8_t *)&rec, offsetof(AetherJournalRecord, digest));
     if (p->payload_len) crypto_generichash_update(&st, p->payload, p->payload_len);
     crypto_generichash_final(&st, rec.digest, sizeof(rec.digest));
-    snprintf(temp, sizeof(temp), "%s.tmp-%ld", path, (long)getpid());
-    int fd = open(temp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    uint8_t nonce[8];
+    char nonce_hex[17];
+    randombytes_buf(nonce, sizeof(nonce));
+    sodium_bin2hex(nonce_hex, sizeof(nonce_hex), nonce, sizeof(nonce));
+    int temp_len = snprintf(temp, sizeof(temp), "%s.tmp-%s", path, nonce_hex);
+    if (temp_len <= 0 || (size_t)temp_len >= sizeof(temp)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    int fd = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
     if (fd < 0) return -1;
     int ok = aether_write_all_fd(fd, (const uint8_t *)&rec, sizeof(rec)) == 0 &&
              aether_write_all_fd(fd, p->payload, p->payload_len) == 0 && fsync(fd) == 0;
@@ -981,7 +989,10 @@ static int aether_journal_load(AetherNode *n)
         char path[512];
         int pn = snprintf(path, sizeof(path), "%s/%s", n->delivery_dir, ent->d_name);
         if (pn <= 0 || (size_t)pn >= sizeof(path)) continue;
-        int fd = open(path, O_RDONLY);
+        /* Recovery must never follow a directory entry outside the journal
+         * namespace, even if an attacker can replace a pending file with a
+         * symlink between directory enumeration and open. */
+        int fd = open(path, O_RDONLY | O_NOFOLLOW);
         if (fd < 0) continue;
         AetherJournalRecord rec;
         struct stat file_stat;
