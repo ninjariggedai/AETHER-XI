@@ -28,7 +28,8 @@ The recovered legacy HTML preview contains hard-coded demonstration peers, count
 - `docs/architecture.md` — current implementation inventory and architecture direction.
 - `docs/identity.md` — visual identity and asset usage.
 - `docs/assets/aether-mark.svg` — scalable AETHER XI signature mark.
-- `tests/two_node_smoke.py` — two-process authenticated encrypted-delivery smoke test.\n- `.github/workflows/native-ci.yml` — native build, startup, syntax, and two-node checks.
+- `tests/two_node_smoke.py` — two-process authenticated encrypted-delivery smoke test.
+- `.github/workflows/native-ci.yml` — native build, startup, syntax, and two-node checks.
 - `.github/workflows/pages.yml` — Pages deployment workflow.
 
 ## GitHub Pages
@@ -37,7 +38,17 @@ Site URL: https://ninjariggedai.github.io/AETHER-XI/
 
 GitHub Pages serves static files only; it cannot run the native C node or Python bridge.
 
-## Run locally\n\nOn Debian/Ubuntu, install `build-essential`, `pkg-config`, `libsodium-dev`, and Python 3. Then run:\n\n```sh\nbash run.sh [peer-host peer-port]...\n```\n\nThe launcher rebuilds `aether_xi` by default (`AETHER_SKIP_BUILD=1` reuses an existing binary), starts the native node on `AETHER_NODE_PORT` (default `8765`), and serves the local control UI at `http://127.0.0.1:8787/`. Additional peer host/port pairs are passed to the native node. Keep the bridge on loopback; it is a development interface, not an internet-facing service.\n\n## Native requirements
+## Run locally
+
+On Debian/Ubuntu, install `build-essential`, `pkg-config`, `libsodium-dev`, and Python 3. Then run:
+
+```sh
+bash run.sh [peer-host peer-port]...
+```
+
+The launcher rebuilds `aether_xi` by default (`AETHER_SKIP_BUILD=1` reuses an existing binary), starts the native node on `AETHER_NODE_PORT` (default `8765`), and serves the local control UI at `http://127.0.0.1:8787/`. Additional peer host/port pairs are passed to the native node. Keep the bridge on loopback; it is a development interface, not an internet-facing service.
+
+## Native requirements
 
 - Python 3.10+
 - C11 compiler and pthreads
