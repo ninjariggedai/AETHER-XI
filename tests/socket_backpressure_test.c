@@ -55,7 +55,7 @@ int main(void)
         return 6;
     }
     errno = 0;
-    if (aether_peer_send_frame(&(AetherNode){0}, &peer, &frame, NULL) == 0 ||
+    if (aether_peer_send_frame(&test_node, &peer, &frame, NULL) == 0 ||
         errno != EPIPE) {
         close(pair[0]); close(pair[1]);
         fputs("poisoned peer accepted a subsequent frame\\n", stderr);
