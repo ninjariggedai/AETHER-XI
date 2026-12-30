@@ -82,6 +82,28 @@ int main(void)
     if (responder.state == PEER_ESTABLISHED || !responder.send_failed)
         return 9;
 
+
+    /* Once a node ID has an endpoint learned from a successfully
+     * authenticated handshake, later DHT gossip cannot replace that address. */
+    AetherNode routing;
+    memset(&routing, 0, sizeof(routing));
+    routing.identity.public_key[0] = 0x44;
+    uint8_t contact_id[AETHER_NODE_ID_SIZE] = {0};
+    contact_id[0] = 0x55;
+    aether_dht_insert(&routing, contact_id, "192.0.2.10:4100", true);
+    aether_dht_insert(&routing, contact_id, "198.51.100.77:9999", false);
+    size_t bucket = aether_dht_bucket_index(routing.identity.public_key, contact_id);
+    bool preserved = false;
+    for (size_t i = 0; i < routing.dht_buckets[bucket].count; i++) {
+        AetherDHTContact *contact = &routing.dht_buckets[bucket].contacts[i];
+        if (sodium_memcmp(contact->node_id, contact_id, sizeof(contact_id)) == 0) {
+            preserved = contact->authenticated_endpoint &&
+                        strcmp(contact->address, "192.0.2.10:4100") == 0;
+        }
+    }
+    if (!preserved)
+        return 10;
+
     puts("PASS: DHT outbound identity pins accept the expected key and reject substitution.");
     return 0;
 }
