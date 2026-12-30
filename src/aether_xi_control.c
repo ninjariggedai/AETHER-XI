@@ -1354,7 +1354,8 @@ static int aether_inbox_path(const AetherNode *n,
 }
 
 static int aether_inbox_validate_fd(int fd, const uint8_t sender[AETHER_NODE_ID_SIZE],
-                                    const AetherMessageID *id)
+                                    const AetherMessageID *id,
+                                    const uint8_t *expected_payload, uint32_t expected_len)
 {
     AetherInboxRecord rec;
     struct stat st;
@@ -1374,6 +1375,7 @@ static int aether_inbox_validate_fd(int fd, const uint8_t sender[AETHER_NODE_ID_
     }
     if (rec.magic != AETHER_INBOX_MAGIC || rec.version != AETHER_INBOX_VERSION ||
         rec.payload_len > AETHER_DELIVERY_MAX_PAYLOAD ||
+        rec.payload_len != expected_len ||
         st.st_size != (off_t)(sizeof(rec) + rec.payload_len) ||
         sodium_memcmp(rec.sender, sender, AETHER_NODE_ID_SIZE) != 0 ||
         sodium_memcmp(rec.message_id, id->bytes, sizeof(id->bytes)) != 0) {
@@ -1390,7 +1392,8 @@ static int aether_inbox_validate_fd(int fd, const uint8_t sender[AETHER_NODE_ID_
     }
     uint8_t digest[AETHER_HASH_SIZE];
     crypto_generichash(digest, sizeof(digest), payload, rec.payload_len, NULL, 0);
-    int valid = sodium_memcmp(digest, rec.digest, sizeof(digest)) == 0;
+    int valid = sodium_memcmp(digest, rec.digest, sizeof(digest)) == 0 &&
+                sodium_memcmp(payload, expected_payload, expected_len) == 0;
     sodium_memzero(payload, rec.payload_len); free(payload);
     sodium_memzero(digest, sizeof(digest));
     if (!valid) { errno = EIO; return -1; }
@@ -1413,7 +1416,7 @@ static int aether_inbox_commit(AetherNode *n,
     if (dfd < 0) return -1;
     int existing = openat(dfd, base, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (existing >= 0) {
-        int valid = aether_inbox_validate_fd(existing, sender, id);
+        int valid = aether_inbox_validate_fd(existing, sender, id, payload, payload_len);
         int saved = errno;
         close(existing);
         close(dfd);
