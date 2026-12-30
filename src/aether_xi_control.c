@@ -1269,6 +1269,12 @@ static int aether_peer_send_frame(AetherNode *n, AetherPeer *p,
                     if (delay > 16000ULL) delay = 16000ULL;
                     pending->next_retry_ms = aether_now_ms() + delay;
                     n->deliveries_retried++;
+                    char retry_id[33];
+                    aether_hex(pending->id.bytes, sizeof(pending->id.bytes),
+                               retry_id, sizeof(retry_id));
+                    fprintf(stderr, "[retry] id=%s peer=%02x%02x%02x%02x attempt=%u\n",
+                            retry_id, p->node_id[0], p->node_id[1], p->node_id[2],
+                            p->node_id[3], pending->retries);
                 }
             } else {
                 fprintf(stderr, "[delivery] pending table full; ACK correlation unavailable\n");
