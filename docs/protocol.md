@@ -1,0 +1,56 @@
+# AETHER XI — Current wire-format notes
+
+This document describes the native frame layout implemented in `src/aether_xi_control.c`. It is an implementation snapshot, not a finalized interoperability specification. Changes to this layout require an explicit protocol-version decision and compatibility tests.
+
+## Fixed header
+
+The current packed frame header is 130 bytes. Multi-byte integers are encoded in network byte order.
+
+| Offset | Size | Field | Notes |
+|---:|---:|---|---|
+| 0 | 4 | Magic | `AETHER_MAGIC` |
+| 4 | 2 | Version | Must equal `AETHER_VERSION` |
+| 6 | 2 | Type | Native frame type |
+| 8 | 4 | Flags | Includes encrypted, ACK-request, broadcast and causal bits |
+| 12 | 1 | TTL | Forwarding hop budget |
+| 13 | 1 | Priority | Frame priority |
+| 14 | 8 | Sequence | Per-node sequence counter |
+| 22 | 8 | Lightcone deadline | Wall-clock deadline |
+| 30 | 32 | Source | Ed25519 node public identity |
+| 62 | 32 | Destination | Target node identity |
+| 94 | 32 | Causal root | Causal metadata / delivery identifier |
+| 126 | 4 | Payload length | Wire payload length, including AEAD tag when encrypted |
+
+The receiver currently checks the magic, exact protocol version, and maximum payload length. A broader validation matrix (known frame types, legal flag combinations, TTL bounds, deadline policy, destination rules, and per-type payload constraints) remains necessary.
+
+## DATA delivery identifier and ACK
+
+For `AETHER_DATA` and `AETHER_ACK`, bytes 16–31 of the 32-byte `causal_root` field carry a randomly generated 128-bit delivery identifier.
+
+- The sender creates the identifier when initializing the DATA frame.
+- The send path preserves it while writing the first 16 bytes of the field from the local history-root prefix.
+- The receiver copies the identifier into its ACK.
+- The sender prints the identifier on send and ACK receipt, allowing the current two-node integration test to assert an exact match.
+- A duplicate DATA frame with the same identifier is dropped from application delivery but causes another ACK when ACK was requested. This permits a future retry implementation to recover from a lost ACK without delivering the same payload twice within the receiver's current seen-ID window.
+
+**Important limitations:** the current sender does not retain pending messages, match ACKs against an outstanding-delivery table, retry on timeout, or expose a durable delivered state. ACK receipt is currently observable logging, not a complete reliable-delivery service. The identifier cache is in-memory and bounded; it is not durable across process restarts. The first half of `causal_root` is a 16-byte history-root prefix for these frames, not the full 32-byte root.
+
+## Encryption
+
+When an established peer session is present and a frame has a non-empty payload, eligible frames are encrypted using ChaCha20-Poly1305-IETF. The encoded header is supplied as associated data. The 64-bit frame sequence contributes to the nonce construction. This description is not a substitute for a cryptographic review of nonce uniqueness, key separation, session rekeying, or concurrency.
+
+## Delivery semantics today
+
+- DATA is encrypted on established peer sessions.
+- ACKs are currently sent to the peer from which the DATA frame was received; multi-hop end-to-end acknowledgement routing is not established by the current smoke test.
+- Broadcast DATA can produce multiple peer ACKs, each echoing the same message identifier.
+- The two-node test proves only the tested direct-peer path.
+
+## Required protocol work
+
+1. Specify version negotiation and backward compatibility before changing the header.
+2. Validate every field and frame-type-specific constraint before dispatch.
+3. Add a bounded pending-delivery table keyed by peer and message identifier.
+4. Add retry timers, expiry, duplicate suppression, and defined ACK semantics for direct and routed delivery.
+5. Add packet loss, duplicate, replay, malformed-frame, reconnect, and multi-hop tests.
+6. Publish language-neutral fixtures and fuzz the decoder.
