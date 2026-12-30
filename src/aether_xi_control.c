@@ -544,6 +544,7 @@ typedef struct {
     char delivery_dir[256];
     char inbox_dir[256];
     char endpoint_dir[256];
+    bool endpoint_loading;
     uint64_t deliveries_retried;
     uint64_t deliveries_acked;
     uint64_t deliveries_expired;
@@ -960,7 +961,10 @@ static int aether_endpoint_load(AetherNode *n)
             if (++loaded > AETHER_DHT_BUCKETS * AETHER_DHT_K) {
                 closedir(dir); close(dfd); errno = E2BIG; return -1;
             }
+            bool was_loading = n->endpoint_loading;
+            n->endpoint_loading = true;
             aether_dht_insert(n, rec.node_id, rec.address, true);
+            n->endpoint_loading = was_loading;
             size_t bucket = aether_dht_bucket_index(n->identity.public_key, rec.node_id);
             for (size_t ci = 0; ci < n->dht_buckets[bucket].count; ci++) {
                 AetherDHTContact *contact = &n->dht_buckets[bucket].contacts[ci];
@@ -1020,7 +1024,8 @@ static void aether_dht_insert(AetherNode *n, const uint8_t node_id[AETHER_NODE_I
                     b->contacts[i].dial_failures = 0;
                     b->contacts[i].next_dial_ms = 0;
                     b->contacts[i].next_dial_wall_ms = 0;
-                    if (aether_endpoint_store(n, node_id, address, 0, 0) != 0)
+                    if (!n->endpoint_loading &&
+                        aether_endpoint_store(n, node_id, address, 0, 0) != 0)
                         fprintf(stderr, "[dht] endpoint persistence failed: %s\n", strerror(errno));
                 }
             }
@@ -1054,7 +1059,7 @@ static void aether_dht_insert(AetherNode *n, const uint8_t node_id[AETHER_NODE_I
         c->next_dial_ms = 0;
         c->next_dial_wall_ms = 0;
     }
-    if (authenticated_endpoint && address && address[0] &&
+    if (authenticated_endpoint && address && address[0] && !n->endpoint_loading &&
         aether_endpoint_store(n, node_id, address, 0, 0) != 0)
         fprintf(stderr, "[dht] endpoint persistence failed: %s\n", strerror(errno));
 }
