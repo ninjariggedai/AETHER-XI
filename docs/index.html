@@ -134,5 +134,6 @@
  host.addEventListener('pointerleave',()=>{px=0;py=0},{passive:true});
  new ResizeObserver(resize).observe(host);resize();draw();
  window.addEventListener('pagehide',()=>{if(raf)cancelAnimationFrame(raf);observer.disconnect()},{once:true});
+})();
 </script>
 </body></html>
