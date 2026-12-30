@@ -35,7 +35,7 @@ int main(void)
 
     /* Reusing a sender/message ID for different content is a conflict, not
      * a duplicate: do not ACK a payload that was never durably accepted. */
-    const uint8_t conflicting[] = "different content under the same ID";
+    const uint8_t conflicting[] = "XETHER durable receiver inbox event";
     errno = 0;
     if (aether_inbox_commit(&restarted, sender, &id, conflicting,
                             (uint32_t)(sizeof(conflicting) - 1)) != -1 || errno != EIO)
