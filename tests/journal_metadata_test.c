@@ -8,7 +8,7 @@
 static int put_record(const char *dir, uint8_t tag, uint64_t created,
                       uint64_t expires, uint64_t next_retry, uint8_t retries)
 {
-    AetherNode node;
+    static AetherNode node;
     memset(&node, 0, sizeof(node));
     snprintf(node.delivery_dir, sizeof(node.delivery_dir), "%s", dir);
     AetherPendingDelivery p;
