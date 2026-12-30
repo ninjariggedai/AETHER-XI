@@ -1315,21 +1315,11 @@ static int aether_pending_prepare(AetherNode *n, AetherPeer *peer,
     }
 
     AetherPendingDelivery *pending = &n->pending_deliveries[slot];
-    if (pending->used) {
-        pending->retries++;
-        uint64_t delay = AETHER_DELIVERY_RETRY_BASE_MS;
-        unsigned shift = pending->retries > 4 ? 4 : pending->retries;
-        delay <<= shift;
-        if (delay > 16000ULL) delay = 16000ULL;
-        pending->next_retry_ms = aether_now_ms() + delay;
-        n->deliveries_retried++;
-        char retry_id[33];
-        aether_hex(pending->id.bytes, sizeof(pending->id.bytes), retry_id, sizeof(retry_id));
-        fprintf(stderr, "[retry] id=%s peer=%02x%02x%02x%02x attempt=%u\\n",
-                retry_id, peer->node_id[0], peer->node_id[1], peer->node_id[2],
-                peer->node_id[3], pending->retries);
-        return 0;
-    }
+    /* Existing records are retries. Do not consume the retry budget until
+     * the complete frame has actually been written to the authenticated
+     * stream; a failed/partial send is not a transmission attempt. */
+    if (pending->used)
+        return 1;
 
     if (payload_len > AETHER_DELIVERY_MAX_PAYLOAD ||
         n->pending_delivery_bytes + payload_len > AETHER_DELIVERY_MAX_BYTES) {
@@ -1442,7 +1432,8 @@ static int aether_peer_send_frame(AetherNode *n, AetherPeer *p,
         body_len = clen;
     }
 
-    if (aether_pending_prepare(n, p, f, payload, plain_len, &wire) != 0) {
+    int pending_status = aether_pending_prepare(n, p, f, payload, plain_len, &wire);
+    if (pending_status < 0) {
         if (encrypted) { sodium_memzero(encrypted, body_len); free(encrypted); }
         return -1;
     }
@@ -1460,6 +1451,24 @@ static int aether_peer_send_frame(AetherNode *n, AetherPeer *p,
         n->frames_tx++;
         n->bytes_tx += sizeof(header) + body_len;
         aether_history_fold(&n->identity, header, sizeof(header));
+        if (pending_status > 0) {
+            AetherMessageID id;
+            memcpy(id.bytes, wire.causal_root + 16, sizeof(id.bytes));
+            for (size_t i = 0; i < AETHER_MAX_PENDING_DELIVERIES; i++) {
+                AetherPendingDelivery *pending = &n->pending_deliveries[i];
+                if (pending->used && aether_message_id_equal(&pending->id, &id) &&
+                    sodium_memcmp(pending->peer_id, p->node_id, AETHER_NODE_ID_SIZE) == 0) {
+                    pending->retries++;
+                    n->deliveries_retried++;
+                    char retry_id[33];
+                    aether_hex(pending->id.bytes, sizeof(pending->id.bytes), retry_id, sizeof(retry_id));
+                    fprintf(stderr, "[retry] id=%s peer=%02x%02x%02x%02x attempt=%u\\n",
+                            retry_id, p->node_id[0], p->node_id[1], p->node_id[2],
+                            p->node_id[3], pending->retries);
+                    break;
+                }
+            }
+        }
     } else {
         p->send_failed = true;
         if (p->fd >= 0)
@@ -2321,10 +2330,7 @@ static void aether_maintenance(AetherNode *n)
                 AetherPeer *peer = &n->peers[j];
                 if (peer->state == PEER_ESTABLISHED && peer->identified &&
                     sodium_memcmp(peer->node_id, pending->peer_id, AETHER_NODE_ID_SIZE) == 0) {
-                    if (aether_peer_send_frame(n, peer, &pending->frame, pending->payload) == 0) {
-                        pending->retries++;
-                        n->deliveries_retried++;
-                    }
+                    (void)aether_peer_send_frame(n, peer, &pending->frame, pending->payload);
                     break;
                 }
             }
