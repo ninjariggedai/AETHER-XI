@@ -54,6 +54,11 @@ jobs:
           cc -O1 -g -std=c11 -Wall -Wextra -pthread tests/dht_reconnect_test.c -o /tmp/aether-dht-reconnect-test $(pkg-config --cflags --libs libsodium) -pthread
           /tmp/aether-dht-reconnect-test
 
+      - name: Test authenticated-only reconnect policy
+        run: |
+          cc -O1 -g -std=c11 -Wall -Wextra -pthread tests/reconnect_policy_test.c -o /tmp/aether-reconnect-policy-test $(pkg-config --cflags --libs libsodium) -pthread
+          /tmp/aether-reconnect-policy-test
+
       - name: Test write-ahead journal failure blocks delivery admission
         run: |
           cc -O1 -g -std=c11 -Wall -Wextra -pthread tests/journal_write_failure_test.c -o /tmp/aether-journal-write-test $(pkg-config --cflags --libs libsodium) -pthread
