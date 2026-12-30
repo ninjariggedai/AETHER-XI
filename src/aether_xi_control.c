@@ -67,7 +67,8 @@
 #define AETHER_DHT_MAX_RESULTS        8    /* contacts returned per FIND_NODE reply */
 #define AETHER_DHT_BOOTSTRAP_MS   30000ULL /* how often we run a discovery round */
 #define AETHER_ENDPOINT_MAGIC       0x41455042u /* AEPB */
-#define AETHER_ENDPOINT_VERSION     1u
+#define AETHER_ENDPOINT_VERSION     2u
+#define AETHER_ENDPOINT_VERSION_LEGACY 1u
 
 #define AETHER_NODE_ID_SIZE         crypto_sign_PUBLICKEYBYTES
 #define AETHER_SIGN_SECRET_SIZE     crypto_sign_SECRETKEYBYTES
@@ -472,6 +473,7 @@ typedef struct {
     bool dial_inflight;
     uint8_t dial_failures;
     uint64_t next_dial_ms;
+    uint64_t next_dial_wall_ms;
     uint64_t last_seen_ms;
 } AetherDHTContact;
 
@@ -486,6 +488,18 @@ typedef struct {
     uint16_t reserved;
     uint8_t node_id[AETHER_NODE_ID_SIZE];
     char address[160];
+    uint8_t digest[AETHER_HASH_SIZE];
+} AetherEndpointRecordV1;
+
+typedef struct {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t reserved;
+    uint8_t node_id[AETHER_NODE_ID_SIZE];
+    char address[160];
+    uint8_t dial_failures;
+    uint8_t reserved2[7];
+    uint64_t next_dial_wall_ms;
     uint8_t digest[AETHER_HASH_SIZE];
 } AetherEndpointRecord;
 
@@ -573,7 +587,8 @@ static int aether_endpoint_dir_validate(const char *path)
 
 static int aether_endpoint_store(AetherNode *n,
                                  const uint8_t node_id[AETHER_NODE_ID_SIZE],
-                                 const char *address);
+                                 const char *address, uint8_t dial_failures,
+                                 uint64_t next_dial_wall_ms);
 static int aether_endpoint_load(AetherNode *n);
 static void aether_dht_note_dial_failure(AetherNode *n,
                                           const uint8_t node_id[AETHER_NODE_ID_SIZE]);
@@ -811,6 +826,8 @@ static int aether_endpoint_store(AetherNode *n,
     rec.version = AETHER_ENDPOINT_VERSION;
     memcpy(rec.node_id, node_id, sizeof(rec.node_id));
     snprintf(rec.address, sizeof(rec.address), "%s", address);
+    rec.dial_failures = dial_failures;
+    rec.next_dial_wall_ms = next_dial_wall_ms;
     crypto_generichash(rec.digest, sizeof(rec.digest),
                        (const uint8_t *)&rec, offsetof(AetherEndpointRecord, digest),
                        NULL, 0);
@@ -861,21 +878,47 @@ static int aether_endpoint_load(AetherNode *n)
         int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
         if (fd < 0) continue;
         AetherEndpointRecord rec;
+        AetherEndpointRecordV1 legacy;
+        memset(&rec, 0, sizeof(rec));
         struct stat st;
-        ssize_t got = read(fd, &rec, sizeof(rec));
-        int valid = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
-                    st.st_uid == geteuid() && (st.st_mode & 0077) == 0 &&
-                    st.st_size == (off_t)sizeof(rec) && got == (ssize_t)sizeof(rec) &&
-                    rec.magic == AETHER_ENDPOINT_MAGIC &&
-                    rec.version == AETHER_ENDPOINT_VERSION &&
-                    sodium_memcmp(rec.node_id, filename_id, sizeof(filename_id)) == 0 &&
+        uint32_t magic = 0;
+        uint16_t version = 0;
+        bool legacy_format = false;
+        bool valid = read(fd, &magic, sizeof(magic)) == (ssize_t)sizeof(magic) &&
+                     read(fd, &version, sizeof(version)) == (ssize_t)sizeof(version) &&
+                     lseek(fd, 0, SEEK_SET) >= 0 && fstat(fd, &st) == 0 &&
+                     S_ISREG(st.st_mode) && st.st_uid == geteuid() &&
+                     (st.st_mode & 0077) == 0 && magic == AETHER_ENDPOINT_MAGIC;
+        if (valid && version == AETHER_ENDPOINT_VERSION) {
+            valid = st.st_size == (off_t)sizeof(rec) &&
+                    read(fd, &rec, sizeof(rec)) == (ssize_t)sizeof(rec);
+        } else if (valid && version == AETHER_ENDPOINT_VERSION_LEGACY) {
+            legacy_format = true;
+            valid = st.st_size == (off_t)sizeof(legacy) &&
+                    read(fd, &legacy, sizeof(legacy)) == (ssize_t)sizeof(legacy);
+            if (valid) {
+                rec.magic = legacy.magic;
+                rec.version = AETHER_ENDPOINT_VERSION;
+                memcpy(rec.node_id, legacy.node_id, sizeof(rec.node_id));
+                memcpy(rec.address, legacy.address, sizeof(rec.address));
+                memcpy(rec.digest, legacy.digest, sizeof(rec.digest));
+            }
+        } else valid = false;
+        if (valid) {
+            valid = sodium_memcmp(rec.node_id, filename_id, sizeof(filename_id)) == 0 &&
                     sodium_memcmp(rec.node_id, n->identity.public_key, AETHER_NODE_ID_SIZE) != 0 &&
                     memchr(rec.address, '\0', sizeof(rec.address)) != NULL &&
                     aether_endpoint_address_valid(rec.address);
+            if (!legacy_format && rec.dial_failures > UINT8_MAX) valid = false;
+        }
         uint8_t digest[AETHER_HASH_SIZE];
         if (valid) {
-            crypto_generichash(digest, sizeof(digest), (const uint8_t *)&rec,
-                               offsetof(AetherEndpointRecord, digest), NULL, 0);
+            if (legacy_format)
+                crypto_generichash(digest, sizeof(digest), (const uint8_t *)&legacy,
+                                   offsetof(AetherEndpointRecordV1, digest), NULL, 0);
+            else
+                crypto_generichash(digest, sizeof(digest), (const uint8_t *)&rec,
+                                   offsetof(AetherEndpointRecord, digest), NULL, 0);
             valid = sodium_memcmp(digest, rec.digest, sizeof(digest)) == 0;
         }
         close(fd);
@@ -884,6 +927,25 @@ static int aether_endpoint_load(AetherNode *n)
                 closedir(dir); errno = E2BIG; return -1;
             }
             aether_dht_insert(n, rec.node_id, rec.address, true);
+            size_t bucket = aether_dht_bucket_index(n->identity.public_key, rec.node_id);
+            for (size_t ci = 0; ci < n->dht_buckets[bucket].count; ci++) {
+                AetherDHTContact *contact = &n->dht_buckets[bucket].contacts[ci];
+                if (sodium_memcmp(contact->node_id, rec.node_id, AETHER_NODE_ID_SIZE) != 0)
+                    continue;
+                if (!legacy_format) {
+                    uint64_t wall_now = aether_wall_ms();
+                    if (rec.next_dial_wall_ms >= wall_now &&
+                        rec.next_dial_wall_ms - wall_now <= 300000ULL) {
+                        contact->dial_failures = rec.dial_failures;
+                        contact->next_dial_wall_ms = rec.next_dial_wall_ms;
+                        contact->next_dial_ms = aether_now_ms() +
+                            (rec.next_dial_wall_ms - wall_now);
+                    } else if (rec.next_dial_wall_ms == 0) {
+                        contact->dial_failures = rec.dial_failures;
+                    }
+                }
+                break;
+            }
         }
     }
     closedir(dir);
@@ -913,7 +975,8 @@ static void aether_dht_insert(AetherNode *n, const uint8_t node_id[AETHER_NODE_I
                     b->contacts[i].dial_inflight = false;
                     b->contacts[i].dial_failures = 0;
                     b->contacts[i].next_dial_ms = 0;
-                    if (aether_endpoint_store(n, node_id, address) != 0)
+                    b->contacts[i].next_dial_wall_ms = 0;
+                    if (aether_endpoint_store(n, node_id, address, 0, 0) != 0)
                         fprintf(stderr, "[dht] endpoint persistence failed: %s\n", strerror(errno));
                 }
             }
@@ -945,9 +1008,10 @@ static void aether_dht_insert(AetherNode *n, const uint8_t node_id[AETHER_NODE_I
         c->dial_inflight = false;
         c->dial_failures = 0;
         c->next_dial_ms = 0;
+        c->next_dial_wall_ms = 0;
     }
     if (authenticated_endpoint && address && address[0] &&
-        aether_endpoint_store(n, node_id, address) != 0)
+        aether_endpoint_store(n, node_id, address, 0, 0) != 0)
         fprintf(stderr, "[dht] endpoint persistence failed: %s\n", strerror(errno));
 }
 
@@ -2295,6 +2359,11 @@ static void aether_dht_note_dial_failure(AetherNode *n,
     uint64_t jitter = randombytes_uniform((uint32_t)(delay / 4 + 1));
     if (delay + jitter > 300000ULL) jitter = 300000ULL - delay;
     c->next_dial_ms = aether_now_ms() + delay + jitter;
+    c->next_dial_wall_ms = aether_wall_ms() + delay + jitter;
+    if (c->authenticated_endpoint && c->address[0] &&
+        aether_endpoint_store(n, c->node_id, c->address, c->dial_failures,
+                              c->next_dial_wall_ms) != 0)
+        fprintf(stderr, "[dht] reconnect cooldown persistence failed: %s\\n", strerror(errno));
 }
 
 static void aether_dht_note_dial_started(AetherNode *n,
@@ -2312,6 +2381,10 @@ static void aether_dht_note_authenticated(AetherNode *n,
     c->dial_inflight = false;
     c->dial_failures = 0;
     c->next_dial_ms = 0;
+    c->next_dial_wall_ms = 0;
+    if (c->authenticated_endpoint && c->address[0] &&
+        aether_endpoint_store(n, c->node_id, c->address, 0, 0) != 0)
+        fprintf(stderr, "[dht] reconnect cooldown reset persistence failed: %s\\n", strerror(errno));
 }
 
 static void aether_dht_reconnect_round(AetherNode *n)
