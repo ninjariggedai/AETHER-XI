@@ -1083,7 +1083,7 @@ static int aether_peer_send_frame(AetherNode *n, AetherPeer *p,
      * every encrypted frame with a payload failed to decrypt. Confirmed by
      * running two live nodes against each other: AUTH/AUTH_OK (explicitly
      * excluded from encryption, below) worked; everything else didn't. */
-    aether_frame_encode(f, header);
+    aether_frame_encode(&wire, header);
 
     const uint8_t *body = payload;
     size_t body_len = plain_len;
