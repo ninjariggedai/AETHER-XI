@@ -65,7 +65,7 @@ int main(void)
         if (aether_journal_store(&node, &pending) == 0 || errno != EIO) return 4;
         /* Failures before rename preserve the old record. Failures after
          * rename expose the complete replacement, but durability is uncertain. */
-        uint8_t expected = stages[i] >= AETHER_JOURNAL_FAIL_DIR_OPEN ? 1 : 0;
+        uint8_t expected = stages[i] >= AETHER_JOURNAL_FAIL_DIR_SYNC ? 1 : 0;
         if (recovered_retries(root, expected) != 0) return 5;
         DIR *dir = opendir(root);
         if (!dir) return 6;
