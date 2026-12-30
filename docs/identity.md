@@ -44,7 +44,7 @@ The identity animation is a decorative representation, not telemetry. It must ne
 
 ## Dimensional rendering
 
-The landing-page field currently projects a rotating 3D point-cloud into a 2D canvas. It uses multiple spherical shells, perspective scaling, depth-dependent brightness, a sparse neighbor graph, and moving signal pulses. Pointer input gently changes the viewing angle. This is a lightweight geometric renderer, not a WebGL scene and not live mesh telemetry.
+The landing-page field now attempts a native WebGL 2 renderer. It draws layered spherical node shells and a sparse connection graph with depth testing, perspective projection, additive light, and pointer-controlled camera orientation. If WebGL 2 is unavailable or shader initialization fails, the existing 2D canvas renderer remains available. The geometry is an identity animation, not live mesh telemetry.
 
 A future WebGL/Three.js renderer can add volumetric light, physically coherent shading, and a camera with true depth buffering. Preserve the same silhouette and color language. Keep the current SVG emblem as a fallback for low-power devices, reduced-motion preferences, and unsupported graphics contexts. Do not make the 3D runtime a prerequisite for basic navigation or readable content.
 
