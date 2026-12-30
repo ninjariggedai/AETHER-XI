@@ -42,9 +42,11 @@ Motion should communicate continuous exchange, not spectacle:
 
 The identity animation is a decorative representation, not telemetry. It must never be labeled as a live network, real peer count, operational status, or evidence of node activity. Live operational views require authenticated data from actual nodes, with freshness and provenance displayed.
 
-## Future 3D direction
+## Dimensional rendering
 
-If the identity moves to WebGL/Three.js, preserve the same silhouette and color language. Add depth through volumetric light, layered particle shells, subtle perspective, and physically coherent lighting. Keep a graceful static SVG fallback for low-power devices, reduced-motion preferences, and unsupported graphics contexts. Do not make the 3D runtime a prerequisite for basic navigation or readable content.
+The landing-page field currently projects a rotating 3D point-cloud into a 2D canvas. It uses multiple spherical shells, perspective scaling, depth-dependent brightness, a sparse neighbor graph, and moving signal pulses. Pointer input gently changes the viewing angle. This is a lightweight geometric renderer, not a WebGL scene and not live mesh telemetry.
+
+A future WebGL/Three.js renderer can add volumetric light, physically coherent shading, and a camera with true depth buffering. Preserve the same silhouette and color language. Keep the current SVG emblem as a fallback for low-power devices, reduced-motion preferences, and unsupported graphics contexts. Do not make the 3D runtime a prerequisite for basic navigation or readable content.
 
 ## Accessibility and performance
 
