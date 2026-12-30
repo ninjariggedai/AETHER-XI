@@ -466,6 +466,9 @@ typedef struct {
     uint8_t node_id[AETHER_NODE_ID_SIZE];
     char address[160];      /* "host:port", same format as AetherPeer.address */
     bool authenticated_endpoint; /* set only after the peer proves its identity */
+    bool dial_inflight;
+    uint8_t dial_failures;
+    uint64_t next_dial_ms;
     uint64_t last_seen_ms;
 } AetherDHTContact;
 
@@ -537,6 +540,7 @@ typedef struct {
 
     AetherDHTBucket dht_buckets[AETHER_DHT_BUCKETS];
     uint64_t dht_last_bootstrap_ms;
+    uint64_t dht_last_reconnect_ms;
 
     uint64_t frames_rx;
     uint64_t frames_tx;
@@ -898,6 +902,9 @@ static void aether_dht_insert(AetherNode *n, const uint8_t node_id[AETHER_NODE_I
                 snprintf(b->contacts[i].address, sizeof(b->contacts[i].address), "%s", address);
                 if (authenticated_endpoint) {
                     b->contacts[i].authenticated_endpoint = true;
+                    b->contacts[i].dial_inflight = false;
+                    b->contacts[i].dial_failures = 0;
+                    b->contacts[i].next_dial_ms = 0;
                     if (aether_endpoint_store(n, node_id, address) != 0)
                         fprintf(stderr, "[dht] endpoint persistence failed: %s\n", strerror(errno));
                 }
@@ -926,6 +933,11 @@ static void aether_dht_insert(AetherNode *n, const uint8_t node_id[AETHER_NODE_I
     snprintf(c->address, sizeof(c->address), "%s", address ? address : "");
     c->authenticated_endpoint = authenticated_endpoint;
     c->last_seen_ms = now;
+    if (authenticated_endpoint) {
+        c->dial_inflight = false;
+        c->dial_failures = 0;
+        c->next_dial_ms = 0;
+    }
     if (authenticated_endpoint && address && address[0] &&
         aether_endpoint_store(n, node_id, address) != 0)
         fprintf(stderr, "[dht] endpoint persistence failed: %s\n", strerror(errno));
@@ -1859,6 +1871,8 @@ static void aether_node_remove_peer(AetherNode *n, size_t idx)
     if (idx >= n->peer_count)
         return;
     AetherPeer *p = &n->peers[idx];
+    if (p->has_expected_node_id)
+        aether_dht_note_dial_failure(n, p->expected_node_id);
     char id[17];
     if (p->identified)
         aether_hex(p->node_id, 8, id, sizeof(id));
@@ -2001,6 +2015,80 @@ static bool aether_dht_contact_is_dialable(const AetherDHTContact *contact)
     return contact && contact->authenticated_endpoint && contact->address[0] != '\0';
 }
 
+static AetherDHTContact *aether_dht_find_contact(AetherNode *n,
+                                                   const uint8_t node_id[AETHER_NODE_ID_SIZE])
+{
+    size_t bucket = aether_dht_bucket_index(n->identity.public_key, node_id);
+    AetherDHTBucket *b = &n->dht_buckets[bucket];
+    for (size_t i = 0; i < b->count; i++)
+        if (sodium_memcmp(b->contacts[i].node_id, node_id, AETHER_NODE_ID_SIZE) == 0)
+            return &b->contacts[i];
+    return NULL;
+}
+
+static void aether_dht_note_dial_failure(AetherNode *n,
+                                          const uint8_t node_id[AETHER_NODE_ID_SIZE])
+{
+    AetherDHTContact *c = aether_dht_find_contact(n, node_id);
+    if (!c) return;
+    c->dial_inflight = false;
+    if (c->dial_failures < UINT8_MAX) c->dial_failures++;
+    unsigned shift = c->dial_failures > 9 ? 8 : (unsigned)c->dial_failures - 1;
+    uint64_t delay = 1000ULL << shift;
+    if (delay > 300000ULL) delay = 300000ULL;
+    uint64_t jitter = randombytes_uniform((uint32_t)(delay / 4 + 1));
+    if (delay + jitter > 300000ULL) jitter = 300000ULL - delay;
+    c->next_dial_ms = aether_now_ms() + delay + jitter;
+}
+
+static void aether_dht_note_dial_started(AetherNode *n,
+                                          const uint8_t node_id[AETHER_NODE_ID_SIZE])
+{
+    AetherDHTContact *c = aether_dht_find_contact(n, node_id);
+    if (c) c->dial_inflight = true;
+}
+
+static void aether_dht_note_authenticated(AetherNode *n,
+                                           const uint8_t node_id[AETHER_NODE_ID_SIZE])
+{
+    AetherDHTContact *c = aether_dht_find_contact(n, node_id);
+    if (!c) return;
+    c->dial_inflight = false;
+    c->dial_failures = 0;
+    c->next_dial_ms = 0;
+}
+
+static void aether_dht_reconnect_round(AetherNode *n)
+{
+    AetherDHTContact closest[AETHER_DHT_MAX_RESULTS];
+    size_t found = aether_dht_closest(n, n->identity.public_key, closest, AETHER_DHT_MAX_RESULTS);
+    size_t dialed = 0;
+    uint64_t now = aether_now_ms();
+    for (size_t i = 0; i < found && dialed < AETHER_DHT_ALPHA; i++) {
+        AetherDHTContact *contact = aether_dht_find_contact(n, closest[i].node_id);
+        if (!aether_dht_contact_is_dialable(contact) || contact->dial_inflight ||
+            now < contact->next_dial_ms)
+            continue;
+        bool already_connected = false;
+        for (size_t j = 0; j < n->peer_count; j++) {
+            if (n->peers[j].identified &&
+                sodium_memcmp(n->peers[j].node_id, contact->node_id, AETHER_NODE_ID_SIZE) == 0) {
+                already_connected = true;
+                break;
+            }
+        }
+        if (already_connected) continue;
+        char host[128], port[16];
+        aether_split_host_port(contact->address, host, sizeof(host), port, sizeof(port));
+        if (aether_connect_peer_expected_async(n, host, port, contact->node_id) == 0) {
+            aether_dht_note_dial_started(n, contact->node_id);
+            dialed++;
+        } else {
+            aether_dht_note_dial_failure(n, contact->node_id);
+        }
+    }
+}
+
 static void aether_dht_bootstrap_round(AetherNode *n)
 {
     size_t queried = 0;
@@ -2012,31 +2100,7 @@ static void aether_dht_bootstrap_round(AetherNode *n)
         queried++;
     }
 
-    /* Only endpoints learned from a completed identity-signature handshake
-     * are eligible for automatic dialing. DHT gossip remains discovery-only:
-     * pinning a claimed ID protects the handshake, but must not turn an
-     * attacker-controlled address into an automatic outbound connection. */
-    AetherDHTContact closest[AETHER_DHT_MAX_RESULTS];
-    size_t found = aether_dht_closest(n, n->identity.public_key, closest, AETHER_DHT_MAX_RESULTS);
-    size_t dialed = 0;
-    for (size_t i = 0; i < found && dialed < AETHER_DHT_ALPHA; i++) {
-        bool already_connected = false;
-        for (size_t j = 0; j < n->peer_count; j++) {
-            if (n->peers[j].identified &&
-                sodium_memcmp(n->peers[j].node_id, closest[i].node_id, AETHER_NODE_ID_SIZE) == 0) {
-                already_connected = true;
-                break;
-            }
-        }
-        if (already_connected || !aether_dht_contact_is_dialable(&closest[i]))
-            continue;
 
-        char host[128], port[16];
-        aether_split_host_port(closest[i].address, host, sizeof(host), port, sizeof(port));
-        if (aether_connect_peer_expected_async(n, host, port, closest[i].node_id) == 0)
-            dialed++;
-    }
-}
 
 /* -------------------------------------------------------------------------- */
 /* Frame handler                                                              */
@@ -2641,6 +2705,7 @@ static void aether_finish_pending_connect(AetherNode *n, size_t idx, bool timed_
 {
     AetherPendingConnect *pc = &n->pending_connects[idx];
     bool ok = false;
+    bool peer_created = false;
 
     if (!timed_out) {
         int err = 0;
@@ -2650,6 +2715,7 @@ static void aether_finish_pending_connect(AetherNode *n, size_t idx, bool timed_
             socklen_t alen = sizeof(addr);
             if (getpeername(pc->fd, (struct sockaddr *)&addr, &alen) == 0) {
                 AetherPeer *p = aether_node_add_peer(n, pc->fd, (struct sockaddr *)&addr, alen);
+                if (p) peer_created = true;
                 if (p && pc->has_expected_node_id) {
                     memcpy(p->expected_node_id, pc->expected_node_id, AETHER_NODE_ID_SIZE);
                     p->has_expected_node_id = true;
@@ -2666,6 +2732,8 @@ static void aether_finish_pending_connect(AetherNode *n, size_t idx, bool timed_
     }
 
     if (!ok) {
+        if (pc->has_expected_node_id && !peer_created)
+            aether_dht_note_dial_failure(n, pc->expected_node_id);
         fprintf(stderr, "connect failed %s:%s%s\n", pc->host, pc->port,
                 timed_out ? " (timeout)" : "");
         close(pc->fd);
@@ -2743,6 +2811,10 @@ static void aether_maintenance(AetherNode *n)
     if (now - n->dht_last_bootstrap_ms >= AETHER_DHT_BOOTSTRAP_MS) {
         n->dht_last_bootstrap_ms = now;
         aether_dht_bootstrap_round(n);
+    }
+    if (now - n->dht_last_reconnect_ms >= 1000ULL) {
+        n->dht_last_reconnect_ms = now;
+        aether_dht_reconnect_round(n);
     }
 
     if (now - n->last_route_gossip_ms >= AETHER_ROUTE_GOSSIP_MS) {
