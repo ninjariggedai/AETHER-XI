@@ -43,15 +43,12 @@ CI compiles the C source against libsodium, checks Python/shell/browser-JavaScri
 - Replace timing-based stdout attribution with request-correlated protocol responses from the native node.
 - Emit telemetry only from real node events and label its source, timestamp, freshness, and confidence.
 
-## Delivery sequence
+## Roadmap status
 
-1. Reproducible builds and baseline tests.
-2. Complete remaining reliable-delivery hardening from [delivery.md](delivery.md): independent broadcast-recipient state, negative ACK tests, disk/crash fault injection, journal compaction, and fd-relative directory traversal.
-3. Expand multi-node integration with packet-loss and reconnect fault injection; add session-restart and replay/duplicate scenarios, protocol fixtures, and coverage-guided fuzzing.
-4. Identity lifecycle, trust policy, and capability authorization.
-5. Authenticated control API and structured event model.
-6. Agent runtime integration and interoperable task delegation.
+The detailed evidence-based completion ledger is maintained in [roadmap.md](roadmap.md). The native build, baseline three-process encrypted broadcast, peer-scoped ACK matching, lost-ACK retransmission, sender restart recovery, durable inbox checks, authenticated endpoint recovery, and targeted storage/security tests are implemented and exercised by CI.
 
-## Non-goals for the current public preview
+The remaining delivery work includes independent fan-out failure assertions, the full negative-ACK matrix, session/replay fault tests, deterministic crash and disk-full recovery, journal compaction, and coverage-guided fuzzing. Identity rotation/revocation, peer enrollment and authorization policy, authenticated request-correlated control, event provenance, inbox lifecycle, and the agent capability/delegation plane are not complete. These are explicit roadmap gates, not implied by the existing transport tests.
 
-The GitHub Pages site is a static documentation and project interface. It does not run native nodes, host a live mesh, provide user accounts, or simulate peer activity. Any future live telemetry must be backed by authenticated node data.
+## Public website and demonstration boundary
+
+The GitHub Pages site is static and does not run native nodes or host a live mesh. The Interactive Protocol Lab is a browser-side explanatory simulation of peer-scoped broadcast, ACK loss, retries, and disconnects. It does not perform cryptography, real network I/O, DHT routing, or performance measurement. Any future live telemetry must be backed by authenticated node data and clearly expose source and freshness.
