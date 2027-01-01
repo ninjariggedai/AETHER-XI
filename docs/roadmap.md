@@ -30,7 +30,8 @@ This document is the authoritative status ledger for the public roadmap. A miles
 | Independent broadcast-recipient ACK state | ACK-loss case verified | `tests/fanout_ack_scope_test.c` and the new two-receiver proxy scenario in `tests/multi_peer_smoke.py` passed in [Native CI run](https://github.com/ninjariggedai/AETHER-XI/actions/runs/53119004723). One peer's ACK is withheld while the other ACK matches and leaves one obligation pending. A real peer-disconnect case remains. |
 | Negative ACK matrix | Partial | Wrong-peer, duplicate and unknown-ID ACKs are covered by `tests/fanout_ack_scope_test.c`; late, malformed and unauthenticated ACK cases remain. |
 | Crash-point and disk-full recovery | In progress | Journal replacement boundaries have injected I/O failures; add process-kill/power-loss approximations and ENOSPC tests. |
-| Journal compaction and bounded retention | Open | Design and implement compaction, stale record removal, disk-pressure behavior and recovery invariants. |
+| Journal recovery scan bound | Test added; CI pending | Recovery now rejects directories exceeding 8,192 entries with E2BIG; `tests/journal_scan_bound_test.c` verifies fail-closed behavior. | 
+| Journal compaction and bounded retention | Open | Add expired-record pruning, disk-pressure behavior and recovery invariants; this is a per-record directory store, so avoid append-log compaction unless the storage format changes. |
 | Replay and session-rotation fault testing | Open | DHT expected-identity mismatch is covered by `tests/dht_identity_pin_test.c`; add network-level reconnect substitution and replay-window/session-rotation race tests. |
 | Coverage-guided protocol fuzzing | Open | Current deterministic sanitizer smoke test is not a coverage-guided fuzzer. Add a maintained fuzz target and corpus. |
 | End-to-end routed receipts | Not implemented | Current ACK proves direct authenticated peer acceptance only, not remote application completion or multi-hop receipt. |
