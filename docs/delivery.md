@@ -103,9 +103,9 @@ The current CI integration suite now exercises:
 
 Still required before stronger delivery claims:
 - `tests/dht_identity_pin_test.c` exercises rejection of a HELLO identity that differs from the expected node key; a full network-level reconnect substitution test remains.
-- `tests/endpoint_book_test.c` now adds a controlled authenticated endpoint update and verifies the changed address survives recovery; latest CI verification is pending.
-- `tests/fanout_ack_scope_test.c` asserts independent pending state for two recipients sharing a logical message ID, including wrong-peer, duplicate and unknown ACK rejection. The network-level fan-out scenario in `tests/multi_peer_smoke.py` now disconnects one recipient's TCP path after DATA acceptance and ACK interception while the other recipient ACKs; the test asserts that the remaining peer-scoped obligation stays pending. This newest disconnect variant awaits CI verification.
-- Wrong-peer, duplicate and unknown ACK rejection are covered by `tests/fanout_ack_scope_test.c`; isolated late, malformed and unauthenticated ACK cases remain.
+- `tests/endpoint_book_test.c` now adds a controlled authenticated endpoint update and verifies the changed address survives recovery; the latest Native CI run verifies this test.
+- `tests/fanout_ack_scope_test.c` asserts independent pending state for two recipients sharing a logical message ID, including wrong-peer, duplicate and unknown ACK rejection. The network-level fan-out scenario in `tests/multi_peer_smoke.py` now disconnects one recipient's TCP path after DATA acceptance and ACK interception while the other recipient ACKs; the test asserts that the remaining peer-scoped obligation stays pending. The disconnect-after-DATA variant passed Native CI run 53119436649.
+- Wrong-peer, duplicate and unknown ACK rejection are covered by `tests/fanout_ack_scope_test.c`. The receive-path validator is now separately tested for missing encryption, empty/wrong marker, wrong source/destination and an unestablished session; these new cases await CI. A distinct late-ACK-after-expiry test remains.
 - Queue count and byte-budget admission, retry-budget exhaustion, disk-full behavior, and process-crash fault points need deterministic tests. The metadata regression validates persisted values and expiry rejection but does not yet inject crashes at each journal replacement boundary.
 - Session rotation and reconnect races need fault injection.
 
