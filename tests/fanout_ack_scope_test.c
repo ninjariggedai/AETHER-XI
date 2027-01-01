@@ -10,7 +10,7 @@ int main(void)
     char root[] = "/tmp/aether-fanout-XXXXXX";
     if (!mkdtemp(root)) return 2;
 
-    AetherNode node;
+    static AetherNode node;
     memset(&node, 0, sizeof(node));
     snprintf(node.delivery_dir, sizeof(node.delivery_dir), "%s", root);
 
