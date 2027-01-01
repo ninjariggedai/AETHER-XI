@@ -102,8 +102,8 @@ The current CI integration suite now exercises:
 - Journal symlink rejection, write-ahead admission failure, journal v2 retry/expiry metadata restoration (including expired and future-dated record rejection), durable receiver inbox restart/deduplication and corruption rejection, peer-scoped duplicate suppression, frame decoder rejection boundaries, randomized decoder inputs under ASan/UBSan, and partial-write stream poisoning.
 
 Still required before stronger delivery claims:
-- Reconnect to a different identity at the old endpoint must be explicitly tested and rejected.
-- Correct identity reconnecting at a changed endpoint needs a controlled endpoint-update and recovery test; the endpoint book currently stores the authenticated advertised endpoint per identity.
+- `tests/dht_identity_pin_test.c` exercises rejection of a HELLO identity that differs from the expected node key; a full network-level reconnect substitution test remains.
+- `tests/endpoint_book_test.c` now adds a controlled authenticated endpoint update and verifies the changed address survives recovery; latest CI verification is pending.
 - `tests/fanout_ack_scope_test.c` now asserts independent pending state for two recipients sharing a logical message ID, including wrong-peer, duplicate and unknown ACK rejection. A network-level case where one recipient disconnects while another ACKs remains to be added.
 - Wrong-peer, duplicate, late, and unknown ACKs need isolated negative tests.
 - Queue count and byte-budget admission, retry-budget exhaustion, disk-full behavior, and process-crash fault points need deterministic tests. The metadata regression validates persisted values and expiry rejection but does not yet inject crashes at each journal replacement boundary.
