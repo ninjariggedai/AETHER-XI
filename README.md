@@ -32,7 +32,7 @@ The recovered legacy HTML preview contains hard-coded demonstration peers, count
 - `docs/protocol.md` — current frame layout and delivery-identifier behavior.
 - `docs/identity.md` — visual identity and asset usage.
 - `docs/assets/aether-mark.svg` — scalable AETHER XI signature mark.
-- `tests/multi_peer_smoke.py` — three-process encrypted broadcast, dropped-ACK retransmission, sender-restart journal recovery, corrupt-journal rejection, and two-recipient ACK isolation under peer-specific ACK loss.
+- `tests/multi_peer_smoke.py` — three-process encrypted broadcast, dropped-ACK retransmission, sender-restart journal recovery, corrupt-journal rejection, and two-recipient ACK isolation when one recipient disconnects after DATA acceptance.
 - `tests/fanout_ack_scope_test.c` — verifies independent peer-scoped ACK state, including wrong-peer, duplicate, and unknown ACK rejection.
 - `tests/journal_scan_bound_test.c` — verifies journal recovery fails closed when the directory exceeds its scan budget.
 - `tests/*_test.c` — native regression tests for identity, inbox, journal, endpoint book, reconnect, decoder and socket backpressure.
