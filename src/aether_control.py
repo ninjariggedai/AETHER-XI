@@ -40,8 +40,8 @@ def send(cmd, wait=3.0):
         with lock:
             before=len(output)
             if node.poll() is not None: return ['node process is not running']
-            node.stdin.write(cmd.strip()+'\\n')
-            node.stdin.write('__bridge_end '+token+'\\n')
+            node.stdin.write(cmd.strip()+'\n')
+            node.stdin.write('__bridge_end '+token+'\n')
             node.stdin.flush()
             deadline=time.monotonic()+wait
             while True:
