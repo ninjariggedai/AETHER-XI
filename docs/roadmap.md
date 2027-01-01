@@ -27,7 +27,7 @@ This document is the authoritative status ledger for the public roadmap. A miles
 | Durable receiver inbox and restart deduplication | Implemented; application lifecycle incomplete | Inbox tests cover restart, corruption, permissions, symlink rejection and conflicting ID/payload reuse. No user-facing inbox read/ack/retention API. |
 | Retry and expiry metadata | Implemented | Journal v2 persists retry reservations, creation, expiry and next retry; rejects expired and future-dated records. |
 | Authenticated endpoint book and reconnect backoff | Implemented | Persistent endpoint book and cooldown metadata; authenticated-only reconnect policy tests. |
-| Independent broadcast-recipient failure semantics | In progress | Multi-peer success is tested; add a deterministic case where one recipient ACKs while another disconnects or exhausts retries. |
+| Independent broadcast-recipient ACK state | Test added; CI pending | `tests/fanout_ack_scope_test.c` exercises two obligations sharing one message ID, wrong-peer ACK, duplicate ACK and unknown ID; a network-level disconnect/failure integration case remains. |
 | Negative ACK matrix | Open | Isolate wrong-peer, duplicate, late, unknown-ID, malformed and unauthenticated ACK cases. |
 | Crash-point and disk-full recovery | In progress | Journal replacement boundaries have injected I/O failures; add process-kill/power-loss approximations and ENOSPC tests. |
 | Journal compaction and bounded retention | Open | Design and implement compaction, stale record removal, disk-pressure behavior and recovery invariants. |
