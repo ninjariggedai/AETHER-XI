@@ -45,7 +45,7 @@ The recovered legacy HTML preview contains hard-coded demonstration peers, count
 
 Site URL: https://ninjariggedai.github.io/AETHER-XI/
 
-GitHub Pages serves static files only; it cannot run the native C node or Python bridge. The homepage includes an interactive protocol sandbox for conceptual exploration; it is not connected to a live mesh and its outcomes are not performance measurements.
+GitHub Pages serves static files only; it cannot run the native C node or Python bridge. The homepage includes an interactive protocol lab: visitors can switch between direct and broadcast delivery, vary simulated packet loss, drop Node B's first ACK, and disconnect/reconnect Node B to observe peer-scoped ACK and retry behavior. It is a browser-side explanatory model, not a live mesh, cryptographic implementation, or performance benchmark.
 
 ## Run locally
 
