@@ -54,7 +54,7 @@ def send(cmd, wait=3.0):
                 lock.wait(remaining)
 
 def stats():
-    lines=send('stats',0.12)
+    lines=send('stats')
     text='\n'.join(lines)
     m=re.search(r'uptime=(\d+)s',text); uptime=int(m.group(1)) if m else 0
     m=re.search(r'peers=(\d+) routes=(\d+) objects=(\d+) agents=(\d+)',text)
@@ -66,14 +66,14 @@ def stats():
     return dict(uptime=uptime,peers=peers,routes=routes,objects=objects,agents=agents,rx=rx,tx=tx,forwarded=fwd,dropped=drop,bytes_rx=brx,bytes_tx=btx,online=node.poll() is None)
 
 def peer_list():
-    lines=send('peers',0.15); out=[]
+    lines=send('peers'); out=[]
     for line in lines:
         m=re.match(r'\d+\s+(\S+)\s+rtt=(\d+)\s+pred=(\d+)\s+state=(\d+)\s+(.*)',line)
         if m: out.append(dict(id=m.group(1),rtt=int(m.group(2)),predicted_rtt=int(m.group(3)),state=int(m.group(4)),address=m.group(5)))
     return out
 
 def route_list():
-    lines=send('routes',0.15); out=[]
+    lines=send('routes'); out=[]
     for line in lines:
         m=re.match(r'(\S+) via (\S+) cost=(\d+) lat=(\d+) pred=(\d+) trust=(\d+)',line)
         if m: out.append(dict(destination=m.group(1),via=m.group(2),cost=int(m.group(3)),latency=int(m.group(4)),predicted=int(m.group(5)),trust=int(m.group(6))))
@@ -94,9 +94,9 @@ def command(c):
     parts=c.split(None,1)
     verb=parts[0].lower()
     if verb in {'send','store','causal','get','agent','connect'}:
-        return send(c,0.2)
+        return send(c)
     if verb in ALLOWED:
-        return send(c,0.15)
+        return send(c)
     return ['rejected: command not allowed by browser bridge']
 
 class Handler(BaseHTTPRequestHandler):
