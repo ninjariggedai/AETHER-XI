@@ -98,6 +98,11 @@ jobs:
           cc -O1 -g -std=c11 -Wall -Wextra -pthread tests/journal_temp_cleanup_test.c -o /tmp/aether-journal-temp-test $(pkg-config --cflags --libs libsodium) -pthread
           /tmp/aether-journal-temp-test
 
+      - name: Test bounded delivery journal recovery scan
+        run: |
+          cc -O1 -g -std=c11 -Wall -Wextra -pthread tests/journal_scan_bound_test.c -o /tmp/aether-journal-scan-test $(pkg-config --cflags --libs libsodium) -pthread
+          /tmp/aether-journal-scan-test
+
       - name: Test durable delivery retry and expiry metadata
         run: |
           cc -O1 -g -std=c11 -Wall -Wextra -pthread tests/journal_metadata_test.c -o /tmp/aether-journal-metadata-test $(pkg-config --cflags --libs libsodium) -pthread
