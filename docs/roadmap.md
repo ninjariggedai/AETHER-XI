@@ -2,7 +2,7 @@
 
 This document is the authoritative status ledger for the public roadmap. A milestone is marked complete only when the corresponding implementation exists in the repository and its relevant automated checks pass. A design note, browser simulation, or planned interface is not implementation evidence.
 
-**Current verified evidence:** [Native CI](https://github.com/ninjariggedai/AETHER-XI/actions/runs/53119004723) passed for commit `b044346168`, including peer-scoped ACK-loss integration. [GitHub Pages](https://github.com/ninjariggedai/AETHER-XI/actions/runs/53119374612) passed for commit `7035d3d6d4` and publishes the interactive lab. Newer endpoint-update, journal-scan and recipient-disconnect regressions are awaiting CI.
+**Current verified evidence:** [Native CI](https://github.com/ninjariggedai/AETHER-XI/actions/runs/53125090538) and [GitHub Pages](https://github.com/ninjariggedai/AETHER-XI/actions/runs/53125090528) both passed for commit `99154213bc`. The native run includes the journal-removal durability regression and bridge multiline-injection test.
 
 ## 1. Build and engineering foundation
 
@@ -54,7 +54,7 @@ This document is the authoritative status ledger for the public roadmap. A miles
 | Loopback-only bridge and bounded JSON input | Implemented | Bridge binds to loopback and applies request-size/content-type validation. |
 | Browser Origin/Host protections | Implemented | Regression tests reject missing/foreign Origin, hostile Host and non-JSON writes. |
 | Local process/user authentication | Open | Origin checks are not authentication against local processes. |
-| Request-correlated structured command responses | Open | Current CLI output attribution is timing-based; replace with request IDs and typed responses. |
+| Request-correlated structured command responses | Partial | Loopback bridge appends a unique native sentinel after each serialized CLI command, replacing timing-window attribution. Typed JSON responses and explicit native request IDs remain open. |
 | Auditable event model and provenance | Open | Define event schema, source identity, timestamps, correlation and retention. |
 | Operational metrics and health semantics | Open | Expose only real node measurements with provenance, freshness and uncertainty. |
 | External exposure and production operations | Not approved | Bridge is development-only; no public bind, account model, deployment hardening or security certification. |
