@@ -9,7 +9,7 @@ A decentralized mesh-node prototype built around a native C transport, a local P
 
 The repository preserves the recovered AETHER XI source and separates verified implementation from planned architecture. The [engineering roadmap](docs/roadmap.md) is the completion ledger; it records evidence and remaining work by subsystem.
 
-The latest verified baseline (commit `76e57c68ec`) passed the GitHub Actions workflows, which:
+The latest fully verified native baseline (commit `99154213bc`) passed the GitHub Actions workflows, which:
 - Compiled the C node against libsodium on a GitHub Linux runner.
 - Checked Python bridge syntax, launcher syntax, and inline browser JavaScript syntax.
 - Started a native node, initialized its identity, exercised its CLI, and verified clean shutdown.
@@ -17,7 +17,7 @@ The latest verified baseline (commit `76e57c68ec`) passed the GitHub Actions wor
 - Exercised lost-ACK retransmission with the same delivery ID, receiver duplicate suppression, sender journal recovery after restart, and malformed journal rejection.
 - Ran targeted regression tests for private identity storage, authenticated endpoint persistence/reconnect, journal and inbox filesystem security, retry metadata, partial-write backpressure, and decoder boundaries.
 
-These are targeted regression tests, not a security audit or production-readiness claim. Sender journal recovery is tested across process restart and reauthentication. The durable receiver inbox is tested for restart deduplication, conflicting message-ID payload rejection, corruption rejection, unsafe permissions, and symlink rejection. Authenticated reconnect, persisted retry/expiry metadata, and persisted reconnect cooldowns are implemented and covered by targeted tests. Remaining work includes independent broadcast-recipient failure tests, a complete negative-ACK matrix, replay/session-rotation fault tests, process-crash and disk-full recovery, journal compaction, coverage-guided fuzzing, sustained-load and cross-platform testing, independent review, identity lifecycle, capability authorization, authenticated structured control, and agent delegation. See the [roadmap ledger](docs/roadmap.md) for the full status.
+These are targeted regression tests, not a security audit or production-readiness claim. Sender journal recovery is tested across process restart and reauthentication. The durable receiver inbox is tested for restart deduplication, conflicting message-ID payload rejection, corruption rejection, unsafe permissions, and symlink rejection. Authenticated reconnect, persisted retry/expiry metadata, and persisted reconnect cooldowns are implemented and covered by targeted tests. Remaining work includes a complete negative-ACK matrix, replay/session-rotation fault tests, process-crash and disk-full recovery, journal retention, coverage-guided fuzzing, sustained-load and cross-platform testing, independent review, identity lifecycle, capability authorization, authenticated structured control, and agent delegation. The newer bridge-sentinel change is in commit `a77801d91ae4`; its Pages deployment passed, while its native CI run is pending. See the [roadmap ledger](docs/roadmap.md) for the full status.
 
 The recovered legacy HTML preview contains hard-coded demonstration peers, counters, identity text, and event entries. It is retained as source material but is not published as an operational dashboard. The homepage's Interactive Protocol Lab is a clearly labelled browser simulation; it is not live network telemetry and does not connect to native nodes.
 
@@ -73,7 +73,7 @@ cc -O2 -std=c11 -Wall -Wextra -pthread src/aether_xi_control.c -o aether_xi $(pk
 
 ## Security boundary
 
-The Python bridge binds to loopback, requires an exact loopback Origin/Host pair for browser writes, rejects non-JSON writes, and bounds command bodies. These checks mitigate browser CSRF and DNS-rebinding risks; they do not authenticate other local processes. The bridge still has no user authentication or request-correlated CLI responses, so output attribution remains timing-based. Do not expose it publicly or forward port 8787.
+The Python bridge binds to loopback, requires an exact loopback Origin/Host pair for browser writes, rejects non-JSON writes, and bounds command bodies. These checks mitigate browser CSRF and DNS-rebinding risks; they do not authenticate other local processes. The bridge now uses a unique native sentinel to delimit each serialized CLI response, rather than timing-based output windows. It still has no user authentication or typed, explicit request-ID protocol. Do not expose it publicly or forward port 8787.
 
 See [the architecture direction](docs/architecture.md) for protocol, identity, capability, data, and control-plane hardening priorities.
 
@@ -82,4 +82,4 @@ See [the architecture direction](docs/architecture.md) for protocol, identity, c
 - [Native CI workflow](https://github.com/ninjariggedai/AETHER-XI/actions/workflows/native-ci.yml)
 - [GitHub Pages deployment workflow](https://github.com/ninjariggedai/AETHER-XI/actions/workflows/pages.yml)
 
-A green CI result is evidence for the listed automated checks, not a production-readiness claim. The [Native CI run](https://github.com/ninjariggedai/AETHER-XI/actions/runs/53119004723) passed for commit `b044346168`, including the multi-process peer-scoped ACK-loss scenario. The [Pages deployment](https://github.com/ninjariggedai/AETHER-XI/actions/runs/53119374612) passed for commit `7035d3d6d4` and publishes the interactive lab. Newer native disconnect, endpoint-update and bounded-journal-scan regressions are still awaiting CI.
+A green CI result is evidence for the listed automated checks, not a production-readiness claim. [Native CI](https://github.com/ninjariggedai/AETHER-XI/actions/runs/53125090538) passed for commit `99154213bc`, including journal durability, disconnect isolation, endpoint update and bounded journal scan regressions. [Pages deployment](https://github.com/ninjariggedai/AETHER-XI/actions/runs/53125428667) passed for commit `a77801d91ae4`. The native CI for `a77801d91ae4` is still pending: [run details](https://github.com/ninjariggedai/AETHER-XI/actions/runs/53125428734).
