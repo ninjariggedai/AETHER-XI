@@ -1638,6 +1638,10 @@ static int aether_journal_remove(AetherNode *n, const AetherMessageID *id,
         return -1;
     }
 
+#ifdef AETHER_JOURNAL_TESTING
+    if (aether_journal_test_should_fail(AETHER_JOURNAL_FAIL_DIR_OPEN))
+        return -1;
+#endif
     int dfd = aether_open_private_dir(n->delivery_dir);
     if (dfd < 0) return -1;
 
@@ -1650,13 +1654,28 @@ static int aether_journal_remove(AetherNode *n, const AetherMessageID *id,
         errno = saved;
         return -1;
     }
+#ifdef AETHER_JOURNAL_TESTING
+    if (aether_journal_test_should_fail(AETHER_JOURNAL_FAIL_DIR_SYNC)) {
+        int saved = errno;
+        close(dfd);
+        errno = saved ? saved : EIO;
+        return -1;
+    }
+#endif
     if (fsync(dfd) != 0) {
         int saved = errno;
         close(dfd);
         errno = saved;
         return -1;
     }
-    if (close(dfd) != 0) return -1;
+    int close_rc = close(dfd);
+#ifdef AETHER_JOURNAL_TESTING
+    if (aether_journal_test_should_fail(AETHER_JOURNAL_FAIL_DIR_CLOSE)) {
+        errno = EIO;
+        return -1;
+    }
+#endif
+    if (close_rc != 0) return -1;
     return 0;
 }
 
