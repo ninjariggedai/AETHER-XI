@@ -31,7 +31,7 @@ This document is the authoritative status ledger for the public roadmap. A miles
 | Negative ACK matrix | Open | Isolate wrong-peer, duplicate, late, unknown-ID, malformed and unauthenticated ACK cases. |
 | Crash-point and disk-full recovery | In progress | Journal replacement boundaries have injected I/O failures; add process-kill/power-loss approximations and ENOSPC tests. |
 | Journal compaction and bounded retention | Open | Design and implement compaction, stale record removal, disk-pressure behavior and recovery invariants. |
-| Replay and session-rotation fault testing | Open | Add replay-window and reconnect/session-rotation race tests, including old-endpoint identity substitution and changed-endpoint recovery. |
+| Replay and session-rotation fault testing | Open | DHT expected-identity mismatch is covered by `tests/dht_identity_pin_test.c`; add network-level reconnect substitution and replay-window/session-rotation race tests. |
 | Coverage-guided protocol fuzzing | Open | Current deterministic sanitizer smoke test is not a coverage-guided fuzzer. Add a maintained fuzz target and corpus. |
 | End-to-end routed receipts | Not implemented | Current ACK proves direct authenticated peer acceptance only, not remote application completion or multi-hop receipt. |
 
