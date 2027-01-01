@@ -74,7 +74,7 @@ def main() -> None:
 
             # A permitted first verb must not be able to smuggle a second
             # native CLI command through the shared stdin stream.
-            injected = json.dumps({"command": "help\\nquit"}).encode()
+            injected = json.dumps({"command": "help\nquit"}).encode()
             code, body = request(web_port, "POST", "/api/command", injected,
                                  {"Content-Type": "application/json",
                                   "Origin": f"http://127.0.0.1:{web_port}"})
