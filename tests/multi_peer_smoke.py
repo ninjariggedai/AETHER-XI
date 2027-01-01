@@ -157,9 +157,11 @@ def main() -> None:
 
 class DropFirstAckProxy:
     """TCP frame proxy that drops exactly the first ACK from its target."""
-    def __init__(self, target_port: int, drop_all: bool = False):
+    def __init__(self, target_port: int, drop_all: bool = False,
+                 disconnect_on_drop: bool = False):
         self.target_port = target_port
         self.drop_all = drop_all
+        self.disconnect_on_drop = disconnect_on_drop
         self.listener = socket.socket()
         self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.listener.bind(("127.0.0.1", 0))
@@ -193,6 +195,13 @@ class DropFirstAckProxy:
                 frame_type = int.from_bytes(header[6:8], "big")
                 if inspect_ack and frame_type == 8 and (self.drop_all or not self.dropped.is_set()):
                     self.dropped.set()
+                    if self.disconnect_on_drop:
+                        for sock in (source, destination):
+                            try:
+                                sock.shutdown(socket.SHUT_RDWR)
+                            except OSError:
+                                pass
+                        return
                     continue
                 destination.sendall(header + payload)
         except (OSError, ConnectionError):
@@ -368,7 +377,7 @@ def reject_corrupt_journal_records(binary: str) -> None:
 
 
 def fanout_peer_ack_isolation(binary: str) -> None:
-    """One peer's ACK must not clear a different recipient's pending delivery."""
+    """A peer disconnect after DATA must not clear another recipient's obligation."""
     with tempfile.TemporaryDirectory(prefix="aether-fanout-") as workdir:
         receiver_a_port, receiver_b_port, sender_port = free_port(), free_port(), free_port()
         while len({receiver_a_port, receiver_b_port, sender_port}) != 3:
@@ -380,7 +389,7 @@ def fanout_peer_ack_isolation(binary: str) -> None:
         try:
             if not receiver_a.wait_for("AETHER", 5) or not receiver_b.wait_for("AETHER", 5):
                 raise SystemExit("Fan-out isolation receivers failed to start.")
-            proxy = DropFirstAckProxy(receiver_b_port, drop_all=True)
+            proxy = DropFirstAckProxy(receiver_b_port, drop_all=True, disconnect_on_drop=True)
             sender = Node(binary, sender_port, workdir,
                           [("127.0.0.1", receiver_a_port), ("127.0.0.1", proxy.port)])
             if not sender.wait_for_count("[secure]", 2, 15):
