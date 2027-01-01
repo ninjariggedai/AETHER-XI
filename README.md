@@ -7,17 +7,19 @@ A decentralized mesh-node prototype built around a native C transport, a local P
 
 ## Project status
 
-The repository preserves the recovered AETHER XI source and documents the distinction between existing implementation and proposed architecture.
+The repository preserves the recovered AETHER XI source and separates verified implementation from planned architecture. The [engineering roadmap](docs/roadmap.md) is the completion ledger; it records evidence and remaining work by subsystem.
 
-The current GitHub Actions workflows have successfully:
+The latest verified baseline (commit `76e57c68ec`) passed the GitHub Actions workflows, which:
 - Compiled the C node against libsodium on a GitHub Linux runner.
 - Checked Python bridge syntax, launcher syntax, and inline browser JavaScript syntax.
 - Started a native node, initialized its identity, exercised its CLI, and verified clean shutdown.
 - Started three native processes, authenticated one sender with two peers, broadcast encrypted DATA to both, and verified both peers returned ACKs echoing the same message identifier.
+- Exercised lost-ACK retransmission with the same delivery ID, receiver duplicate suppression, sender journal recovery after restart, and malformed journal rejection.
+- Ran targeted regression tests for private identity storage, authenticated endpoint persistence/reconnect, journal and inbox filesystem security, retry metadata, partial-write backpressure, and decoder boundaries.
 
-These are meaningful baseline and multi-peer regression tests, not a security audit or production-readiness claim. Deterministic dropped-ACK tests exercise retransmission and receiver duplicate suppression. Sender journal recovery is tested across sender restart and reauthentication; the receiver inbox is tested for restart deduplication, conflicting message-ID payload rejection, corruption rejection, unsafe permissions, and symlink rejection. Automatic authenticated reconnect, persisted retry/expiry metadata, and persisted reconnect cooldowns are implemented and covered by targeted tests. Broader replay and malformed-frame fuzzing, sustained-load testing, broader platform coverage, independent review, journal compaction, and explicit disk-full recovery remain open.
+These are targeted regression tests, not a security audit or production-readiness claim. Sender journal recovery is tested across process restart and reauthentication. The durable receiver inbox is tested for restart deduplication, conflicting message-ID payload rejection, corruption rejection, unsafe permissions, and symlink rejection. Authenticated reconnect, persisted retry/expiry metadata, and persisted reconnect cooldowns are implemented and covered by targeted tests. Remaining work includes independent broadcast-recipient failure tests, a complete negative-ACK matrix, replay/session-rotation fault tests, process-crash and disk-full recovery, journal compaction, coverage-guided fuzzing, sustained-load and cross-platform testing, independent review, identity lifecycle, capability authorization, authenticated structured control, and agent delegation. See the [roadmap ledger](docs/roadmap.md) for the full status.
 
-The recovered legacy HTML preview contains hard-coded demonstration peers, counters, identity text, and event entries. It is retained as source material but is not published as an operational dashboard. No synthetic network state should be presented as real.
+The recovered legacy HTML preview contains hard-coded demonstration peers, counters, identity text, and event entries. It is retained as source material but is not published as an operational dashboard. The homepage's Interactive Protocol Lab is a clearly labelled browser simulation; it is not live network telemetry and does not connect to native nodes.
 
 ## Structure
 
@@ -26,13 +28,15 @@ The recovered legacy HTML preview contains hard-coded demonstration peers, count
 - `src/aether_xi_web_preview.html` — recovered legacy preview; contains hard-coded demo data and is not an operational dashboard.
 - `docs/index.html` — static GitHub Pages project site.
 - `docs/architecture.md` — current implementation inventory and architecture direction.
+- `docs/roadmap.md` — evidence-based completion ledger and remaining engineering work.
 - `docs/protocol.md` — current frame layout and delivery-identifier behavior.
 - `docs/identity.md` — visual identity and asset usage.
 - `docs/assets/aether-mark.svg` — scalable AETHER XI signature mark.
-- `tests/multi_peer_smoke.py` — multi-peer encrypted delivery, dropped-ACK retransmission, sender-restart journal recovery, and corrupt-journal rejection tests.
+- `tests/multi_peer_smoke.py` — three-process encrypted broadcast, dropped-ACK retransmission, sender-restart journal recovery, and corrupt-journal rejection tests.
+- `tests/*_test.c` — native regression tests for identity, inbox, journal, endpoint book, reconnect, decoder and socket backpressure.
 - `tests/protocol_decode_test.c` — native frame decoder boundary tests.
 - `tests/bridge_http_smoke.py` — real-node HTTP bridge smoke test.
-- `.github/workflows/native-ci.yml` — native build, startup, syntax, and two-node checks.
+- `.github/workflows/native-ci.yml` — native build, startup, syntax, storage/security regressions, sanitizer smoke test, three-process delivery, and bridge checks.
 - `.github/workflows/pages.yml` — Pages deployment workflow.
 - `SECURITY.md` — vulnerability reporting and current security boundaries.
 
@@ -40,7 +44,7 @@ The recovered legacy HTML preview contains hard-coded demonstration peers, count
 
 Site URL: https://ninjariggedai.github.io/AETHER-XI/
 
-GitHub Pages serves static files only; it cannot run the native C node or Python bridge.
+GitHub Pages serves static files only; it cannot run the native C node or Python bridge. The homepage includes an interactive protocol sandbox for conceptual exploration; it is not connected to a live mesh and its outcomes are not performance measurements.
 
 ## Run locally
 
@@ -76,4 +80,4 @@ See [the architecture direction](docs/architecture.md) for protocol, identity, c
 - [Native CI workflow](https://github.com/ninjariggedai/AETHER-XI/actions/workflows/native-ci.yml)
 - [GitHub Pages deployment workflow](https://github.com/ninjariggedai/AETHER-XI/actions/workflows/pages.yml)
 
-A green CI result is a build/syntax signal, not a production-readiness claim.
+A green CI result is evidence for the listed automated checks, not a production-readiness claim. The [latest baseline Native CI](https://github.com/ninjariggedai/AETHER-XI/actions/runs/52853833774) and [Pages deployment](https://github.com/ninjariggedai/AETHER-XI/actions/runs/52853833671) passed for commit `76e57c68ec`. Subsequent website and documentation changes are being revalidated.
