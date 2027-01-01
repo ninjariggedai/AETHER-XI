@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import json, os, re, subprocess, sys, threading, time
+import json, os, re, subprocess, sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -18,7 +18,7 @@ def start_node():
     return p
 
 node=start_node()
-lock=threading.Lock()
+lock=threading.Condition()
 command_lock=threading.Lock()
 output=[]
 
@@ -27,18 +27,31 @@ def reader():
         with lock:
             output.append(line.rstrip('\n'))
             if len(output)>1000: del output[:-1000]
+            lock.notify_all()
 threading.Thread(target=reader,daemon=True).start()
 
-def send(cmd, wait=0.25):
-    # Serialize each CLI request and its output window. The native CLI has no
-    # request IDs, so concurrent HTTP callers must not interleave commands.
+def send(cmd, wait=3.0):
+    # A native sentinel closes each synchronous CLI response. This avoids
+    # timing-based output windows and prevents concurrent HTTP requests from
+    # claiming one another's output.
     with command_lock:
+        token=uuid.uuid4().hex
+        marker='__AETHER_BRIDGE_END__'+token
         with lock:
             before=len(output)
             if node.poll() is not None: return ['node process is not running']
-            node.stdin.write(cmd.strip()+'\n'); node.stdin.flush()
-        time.sleep(wait)
-        with lock: return output[before:]
+            node.stdin.write(cmd.strip()+'\\n')
+            node.stdin.write('__bridge_end '+token+'\\n')
+            node.stdin.flush()
+            deadline=time.monotonic()+wait
+            while True:
+                for index in range(before,len(output)):
+                    if output[index] == marker:
+                        return output[before:index]
+                remaining=deadline-time.monotonic()
+                if remaining <= 0:
+                    return ['error: native command response timed out']
+                lock.wait(remaining)
 
 def stats():
     lines=send('stats',0.12)
