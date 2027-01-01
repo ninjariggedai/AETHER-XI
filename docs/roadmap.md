@@ -10,7 +10,7 @@ This document is the authoritative status ledger for the public roadmap. A miles
 |---|---|---|
 | Native C build against libsodium | Complete | GitHub Actions Linux build. |
 | Python bridge and launcher syntax | Complete | `py_compile` and `bash -n`. |
-| Browser JavaScript syntax | Complete at baseline | Inline scripts checked with Node; the new lab is included in the next CI run. |
+| Browser JavaScript syntax | Complete for interactive lab baseline | Inline scripts, including the direct/broadcast protocol lab, passed `node --check` in [Native CI run](https://github.com/ninjariggedai/AETHER-XI/actions/runs/53119004723); later mobile/navigation and copy edits are awaiting the latest workflow. |
 | Native process startup, CLI and clean shutdown | Complete | Native process smoke test. |
 | Multi-process encrypted delivery | Complete at baseline | Three real local processes; one sender, two authenticated recipients, peer-scoped ACK matching. |
 | Reproducible, pinned toolchains and dependency versions | Open | Runner packages and toolchain are not fully pinned; add reproducible build metadata and artifact provenance. |
