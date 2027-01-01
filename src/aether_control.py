@@ -68,8 +68,18 @@ def route_list():
 
 ALLOWED={'peers','routes','dht','objects','agents','id','stats','help','quit','exit'}
 def command(c):
+    # One HTTP request must map to exactly one CLI line. Reject all control
+    # characters before parsing so a permitted first verb cannot smuggle a
+    # second command through stdin (or create ambiguous output attribution).
+    if not isinstance(c,str) or not c or len(c)>4096:
+        return ['rejected: invalid command']
+    if any(ord(ch)<32 or ord(ch)==127 for ch in c):
+        return ['rejected: control characters are not allowed']
     c=c.strip()
-    verb=c.split(None,1)[0].lower() if c else ''
+    if not c:
+        return ['rejected: empty command']
+    parts=c.split(None,1)
+    verb=parts[0].lower()
     if verb in {'send','store','causal','get','agent','connect'}:
         return send(c,0.2)
     if verb in ALLOWED:
