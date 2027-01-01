@@ -1,5 +1,6 @@
 /* Peer-scoped fan-out ACK accounting: one peer's ACK must never clear
  * another recipient's obligation, even when the logical message ID is shared. */
+#define AETHER_JOURNAL_TESTING
 #define main aether_xi_node_main
 #include "../src/aether_xi_control.c"
 #undef main
@@ -93,6 +94,13 @@ int main(void)
         return 14;
     node.pending_deliveries[1].expires_wall_ms = aether_wall_ms() + 60000ULL;
 
+    /* Journal removal failure must not clear the in-memory obligation.
+     * Retrying after the transient failure must complete the ACK normally. */
+    aether_journal_test_fail_stage = AETHER_JOURNAL_FAIL_DIR_SYNC;
+    if (aether_pending_ack(&node, &id, peer_b) ||
+        node.pending_delivery_count != 1 || !node.pending_deliveries[1].used ||
+        node.deliveries_acked != 1) return 15;
+    aether_journal_test_fail_stage = 0;
     if (!aether_pending_ack(&node, &id, peer_b) ||
         node.pending_delivery_count != 0 || node.pending_delivery_bytes != 0 ||
         node.pending_deliveries[1].used || node.deliveries_acked != 2 ||
