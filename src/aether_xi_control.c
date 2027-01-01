@@ -1626,18 +1626,38 @@ static int aether_journal_store(AetherNode *n, const AetherPendingDelivery *p)
     return 0;
 }
 
-static void aether_journal_remove(AetherNode *n, const AetherMessageID *id,
-                                  const uint8_t peer[AETHER_NODE_ID_SIZE])
+static int aether_journal_remove(AetherNode *n, const AetherMessageID *id,
+                                 const uint8_t peer[AETHER_NODE_ID_SIZE])
 {
     char mid[33], pid[17], name[64];
     sodium_bin2hex(mid, sizeof(mid), id->bytes, sizeof(id->bytes));
     sodium_bin2hex(pid, sizeof(pid), peer, 8);
     int used = snprintf(name, sizeof(name), "%s-%s.pending", mid, pid);
-    if (used <= 0 || (size_t)used >= sizeof(name)) return;
+    if (used <= 0 || (size_t)used >= sizeof(name)) {
+        errno = EINVAL;
+        return -1;
+    }
+
     int dfd = aether_open_private_dir(n->delivery_dir);
-    if (dfd < 0) return;
-    if (unlinkat(dfd, name, 0) == 0) (void)fsync(dfd);
-    close(dfd);
+    if (dfd < 0) return -1;
+
+    /* ENOENT is an idempotent success only after the directory sync: a prior
+     * unlink may have succeeded while its durability result was ambiguous. */
+    int unlink_rc = unlinkat(dfd, name, 0);
+    if (unlink_rc != 0 && errno != ENOENT) {
+        int saved = errno;
+        close(dfd);
+        errno = saved;
+        return -1;
+    }
+    if (fsync(dfd) != 0) {
+        int saved = errno;
+        close(dfd);
+        errno = saved;
+        return -1;
+    }
+    if (close(dfd) != 0) return -1;
+    return 0;
 }
 
 /* Remove only abandoned journal temp files that match our exact generated
@@ -1848,7 +1868,8 @@ static bool aether_pending_ack(AetherNode *n, const AetherMessageID *id,
                 n->deliveries_unmatched_acks++;
                 return false;
             }
-            aether_journal_remove(n, &pending->id, pending->peer_id);
+            if (aether_journal_remove(n, &pending->id, pending->peer_id) != 0)
+                return false;
             pending->used = false;
             n->pending_delivery_count--;
             if (pending->payload) {
