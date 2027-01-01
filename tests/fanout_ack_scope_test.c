@@ -66,6 +66,7 @@ int main(void)
         memcpy(p->payload, "data", 4);
         p->payload_len = 4;
         memcpy(p->peer_id, i == 0 ? peer_a : peer_b, AETHER_NODE_ID_SIZE);
+        p->expires_wall_ms = aether_wall_ms() + 60000ULL;
     }
     node.pending_delivery_count = 2;
     node.pending_delivery_bytes = 8;
@@ -85,12 +86,19 @@ int main(void)
         node.pending_delivery_count != 1 || !node.pending_deliveries[1].used)
         return 6;
 
+    /* A late ACK must not turn an expired obligation into success. */
+    node.pending_deliveries[1].expires_wall_ms = aether_wall_ms() - 1;
+    if (aether_pending_ack(&node, &id, peer_b) ||
+        node.pending_delivery_count != 1 || !node.pending_deliveries[1].used)
+        return 14;
+    node.pending_deliveries[1].expires_wall_ms = aether_wall_ms() + 60000ULL;
+
     if (!aether_pending_ack(&node, &id, peer_b) ||
         node.pending_delivery_count != 0 || node.pending_delivery_bytes != 0 ||
         node.pending_deliveries[1].used || node.deliveries_acked != 2 ||
         node.deliveries_unmatched_acks != 3) return 7;
 
     rmdir(root);
-    puts("PASS: fan-out ACKs are peer-scoped; wrong, duplicate and unknown ACKs preserve other obligations.");
+    puts("PASS: fan-out ACKs are peer-scoped; wrong, duplicate, unknown and expired ACKs preserve unrelated or expired obligations.");
     return 0;
 }
