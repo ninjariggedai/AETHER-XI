@@ -79,7 +79,7 @@ def route_list():
         if m: out.append(dict(destination=m.group(1),via=m.group(2),cost=int(m.group(3)),latency=int(m.group(4)),predicted=int(m.group(5)),trust=int(m.group(6))))
     return out
 
-ALLOWED={'peers','routes','dht','objects','agents','id','stats','help','quit','exit'}
+ALLOWED={'peers','routes','dht','objects','agents','id','stats','help'}
 def command(c):
     # One HTTP request must map to exactly one CLI line. Reject all control
     # characters before parsing so a permitted first verb cannot smuggle a
