@@ -48,6 +48,7 @@
 #define AETHER_MAX_OBJECTS          16384
 #define AETHER_MAX_SEEN             65536
 #define AETHER_MAX_PENDING_DELIVERIES 4096
+#define AETHER_JOURNAL_MAX_SCAN 8192u
 #define AETHER_DELIVERY_TIMEOUT_MS  60000ULL
 #define AETHER_DELIVERY_RETRY_BASE_MS 1000ULL
 #define AETHER_DELIVERY_MAX_RETRIES 5
@@ -1690,7 +1691,14 @@ static int aether_journal_load(AetherNode *n)
     aether_journal_cleanup_temps(dir);
     rewinddir(dir);
     struct dirent *ent;
+    size_t scanned = 0;
     while ((ent = readdir(dir)) != NULL) {
+        if (++scanned > AETHER_JOURNAL_MAX_SCAN) {
+            closedir(dir);
+            close(dfd);
+            errno = E2BIG;
+            return -1;
+        }
         const char *name = ent->d_name;
         size_t name_len = strlen(name);
         /* 32 hex message id, '-', 16 hex peer prefix, '.pending'. */
