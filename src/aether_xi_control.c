@@ -1819,6 +1819,20 @@ static int aether_journal_load(AetherNode *n)
     return 0;
 }
 
+static bool aether_ack_frame_valid(const AetherNode *n, const AetherPeer *peer,
+                                    const AetherFrame *frame,
+                                    const uint8_t *plain, size_t plain_len)
+{
+    /* The receive path must have authenticated the peer session before this
+     * check. Also require the ACK marker to have survived AEAD decryption:
+     * this binds the fixed-header source, destination and message ID. */
+    return peer->session.established &&
+           (frame->flags & AETHER_FLAG_ENCRYPTED) != 0 &&
+           plain != NULL && plain_len == 1 && plain[0] == 1 &&
+           sodium_memcmp(frame->source, peer->node_id, AETHER_NODE_ID_SIZE) == 0 &&
+           sodium_memcmp(frame->dest, n->identity.public_key, AETHER_NODE_ID_SIZE) == 0;
+}
+
 static bool aether_pending_ack(AetherNode *n, const AetherMessageID *id,
                                const uint8_t peer_id[AETHER_NODE_ID_SIZE])
 {
@@ -2979,10 +2993,7 @@ static void aether_handle_frame(AetherNode *n, AetherPeer *p,
         /* ACK metadata lives in the fixed header. Require a non-empty AEAD-
          * protected marker so source, destination and delivery ID are
          * authenticated too; zero-payload ACK headers were forgeable. */
-        if (!(f->flags & AETHER_FLAG_ENCRYPTED) ||
-            plain_len != 1 || plain[0] != 1 ||
-            sodium_memcmp(f->source, p->node_id, AETHER_NODE_ID_SIZE) != 0 ||
-            sodium_memcmp(f->dest, n->identity.public_key, AETHER_NODE_ID_SIZE) != 0) {
+        if (!aether_ack_frame_valid(n, p, f, plain, plain_len)) {
             n->deliveries_unmatched_acks++;
             n->frames_dropped++;
             free(decrypted);
