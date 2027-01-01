@@ -3640,9 +3640,9 @@ static void aether_command(AetherNode *n, char *line)
     } else if (strcmp(cmd, "__bridge_end") == 0) {
         /* Private stdin protocol used by the loopback bridge to delimit the
          * synchronous output for one command. */
-        char *token = strtok(NULL, " \\t\\r\\n");
+        char *token = strtok(NULL, " \t\r\n");
         if (token && strlen(token) == 32)
-            printf("__AETHER_BRIDGE_END__%s\\n", token);
+            printf("__AETHER_BRIDGE_END__%s\n", token);
     } else if (strcmp(cmd, "quit") == 0 || strcmp(cmd, "exit") == 0) {
         atomic_store(&n->running, false);
     } else if (strcmp(cmd, "help") == 0) {
