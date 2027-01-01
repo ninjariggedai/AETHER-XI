@@ -1840,6 +1840,14 @@ static bool aether_pending_ack(AetherNode *n, const AetherMessageID *id,
         AetherPendingDelivery *pending = &n->pending_deliveries[i];
         if (pending->used && aether_message_id_equal(&pending->id, id) &&
             sodium_memcmp(pending->peer_id, peer_id, AETHER_NODE_ID_SIZE) == 0) {
+            /* An ACK arriving after the absolute delivery lifetime is not a
+             * success for an expired obligation, even if maintenance has not
+             * yet reclaimed its in-memory slot. */
+            if (pending->expires_wall_ms != 0 &&
+                aether_wall_ms() >= pending->expires_wall_ms) {
+                n->deliveries_unmatched_acks++;
+                return false;
+            }
             aether_journal_remove(n, &pending->id, pending->peer_id);
             pending->used = false;
             n->pending_delivery_count--;
