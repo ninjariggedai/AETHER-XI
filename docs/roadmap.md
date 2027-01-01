@@ -41,7 +41,7 @@ This document is the authoritative status ledger for the public roadmap. A miles
 |---|---|---|
 | Local Ed25519 identity persistence hardening | Implemented | Private file/directory validation, atomic no-replace creation, fail-closed recovery and regression tests. |
 | Authenticated peer handshake and identity pinning | Implemented | Signed AUTH/AUTH_OK checks and DHT expected-identity pinning tests. |
-| Authenticated endpoint persistence and reconnect | Implemented | Endpoint-book recovery and authenticated-only reconnect tests. |
+| Authenticated endpoint persistence and reconnect | Implemented; endpoint-change recovery test added | `tests/endpoint_book_test.c` now updates a previously authenticated peer's address and verifies the new address survives reload; latest CI verification is pending. |
 | Key rotation and revocation | Open | No complete lifecycle, revocation distribution, or recovery protocol. |
 | Peer enrollment and operator trust policy | Open | A valid key proves possession, not authorization. Define enrollment, trust roots, allow/deny policy and recovery. |
 | Capability authorization | Not implemented | Define signed, scoped, expiring capabilities and enforce them at the receiving boundary. |
