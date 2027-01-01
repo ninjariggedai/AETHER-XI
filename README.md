@@ -34,6 +34,7 @@ The recovered legacy HTML preview contains hard-coded demonstration peers, count
 - `docs/assets/aether-mark.svg` — scalable AETHER XI signature mark.
 - `tests/multi_peer_smoke.py` — three-process encrypted broadcast, dropped-ACK retransmission, sender-restart journal recovery, corrupt-journal rejection, and two-recipient ACK isolation under peer-specific ACK loss.
 - `tests/fanout_ack_scope_test.c` — verifies independent peer-scoped ACK state, including wrong-peer, duplicate, and unknown ACK rejection.
+- `tests/journal_scan_bound_test.c` — verifies journal recovery fails closed when the directory exceeds its scan budget.
 - `tests/*_test.c` — native regression tests for identity, inbox, journal, endpoint book, reconnect, decoder and socket backpressure.
 - `tests/protocol_decode_test.c` — native frame decoder boundary tests.
 - `tests/bridge_http_smoke.py` — real-node HTTP bridge smoke test.
