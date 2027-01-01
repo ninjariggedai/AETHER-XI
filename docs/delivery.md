@@ -104,7 +104,7 @@ The current CI integration suite now exercises:
 Still required before stronger delivery claims:
 - Reconnect to a different identity at the old endpoint must be explicitly tested and rejected.
 - Correct identity reconnecting at a changed endpoint needs a controlled endpoint-update and recovery test; the endpoint book currently stores the authenticated advertised endpoint per identity.
-- One broadcast recipient ACKing while another disconnects needs an explicit independent-state assertion.
+- `tests/fanout_ack_scope_test.c` now asserts independent pending state for two recipients sharing a logical message ID, including wrong-peer, duplicate and unknown ACK rejection. A network-level case where one recipient disconnects while another ACKs remains to be added.
 - Wrong-peer, duplicate, late, and unknown ACKs need isolated negative tests.
 - Queue count and byte-budget admission, retry-budget exhaustion, disk-full behavior, and process-crash fault points need deterministic tests. The metadata regression validates persisted values and expiry rejection but does not yet inject crashes at each journal replacement boundary.
 - Session rotation and reconnect races need fault injection.
