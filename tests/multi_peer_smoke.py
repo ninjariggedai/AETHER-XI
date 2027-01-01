@@ -156,7 +156,7 @@ def main() -> None:
 
 
 class DropFirstAckProxy:
-    """TCP frame proxy that drops exactly the first ACK from its target."""
+    """TCP frame proxy that can drop ACKs and optionally break the peer connection."""
     def __init__(self, target_port: int, drop_all: bool = False,
                  disconnect_on_drop: bool = False):
         self.target_port = target_port
@@ -413,8 +413,8 @@ def fanout_peer_ack_isolation(binary: str) -> None:
             if len(matched) != 1 or "pending=1" not in matched[0]:
                 raise SystemExit("ACK from one recipient incorrectly cleared or duplicated another "
                                  "recipient's state.\n" + sender.snapshot())
-            print("PASS: both peers accepted broadcast DATA; one ACK was withheld; the other "
-                  "ACK matched only its own peer-scoped obligation and left one pending.")
+            print("PASS: both peers accepted broadcast DATA; one peer disconnected after its ACK "
+                  "was intercepted; the other ACK matched only its own obligation and left one pending.")
         finally:
             if sender is not None:
                 sender.close()
