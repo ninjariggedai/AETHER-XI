@@ -81,4 +81,4 @@ See [the architecture direction](docs/architecture.md) for protocol, identity, c
 - [Native CI workflow](https://github.com/ninjariggedai/AETHER-XI/actions/workflows/native-ci.yml)
 - [GitHub Pages deployment workflow](https://github.com/ninjariggedai/AETHER-XI/actions/workflows/pages.yml)
 
-A green CI result is evidence for the listed automated checks, not a production-readiness claim. The [latest baseline Native CI](https://github.com/ninjariggedai/AETHER-XI/actions/runs/52853833774) and [Pages deployment](https://github.com/ninjariggedai/AETHER-XI/actions/runs/52853833671) passed for commit `76e57c68ec`. Subsequent website and documentation changes are being revalidated.
+A green CI result is evidence for the listed automated checks, not a production-readiness claim. The latest verified baseline [Native CI](https://github.com/ninjariggedai/AETHER-XI/actions/runs/53118873852) and [Pages deployment](https://github.com/ninjariggedai/AETHER-XI/actions/runs/53118873847) passed for commit `b4e02af7c0`, including the new peer-scoped fan-out ACK test. Subsequent homepage lab and documentation changes are being revalidated.
