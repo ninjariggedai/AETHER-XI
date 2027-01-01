@@ -157,8 +157,9 @@ def main() -> None:
 
 class DropFirstAckProxy:
     """TCP frame proxy that drops exactly the first ACK from its target."""
-    def __init__(self, target_port: int):
+    def __init__(self, target_port: int, drop_all: bool = False):
         self.target_port = target_port
+        self.drop_all = drop_all
         self.listener = socket.socket()
         self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.listener.bind(("127.0.0.1", 0))
@@ -190,7 +191,7 @@ class DropFirstAckProxy:
                 if payload is None:
                     return
                 frame_type = int.from_bytes(header[6:8], "big")
-                if inspect_ack and frame_type == 8 and not self.dropped.is_set():
+                if inspect_ack and frame_type == 8 and (self.drop_all or not self.dropped.is_set()):
                     self.dropped.set()
                     continue
                 destination.sendall(header + payload)
@@ -366,8 +367,57 @@ def reject_corrupt_journal_records(binary: str) -> None:
             restarted.close()
 
 
+def fanout_peer_ack_isolation(binary: str) -> None:
+    """One peer's ACK must not clear a different recipient's pending delivery."""
+    with tempfile.TemporaryDirectory(prefix="aether-fanout-") as workdir:
+        receiver_a_port, receiver_b_port, sender_port = free_port(), free_port(), free_port()
+        while len({receiver_a_port, receiver_b_port, sender_port}) != 3:
+            receiver_b_port, sender_port = free_port(), free_port()
+        receiver_a = Node(binary, receiver_a_port, workdir)
+        receiver_b = Node(binary, receiver_b_port, workdir)
+        proxy = None
+        sender = None
+        try:
+            if not receiver_a.wait_for("AETHER", 5) or not receiver_b.wait_for("AETHER", 5):
+                raise SystemExit("Fan-out isolation receivers failed to start.")
+            proxy = DropFirstAckProxy(receiver_b_port, drop_all=True)
+            sender = Node(binary, sender_port, workdir,
+                          [("127.0.0.1", receiver_a_port), ("127.0.0.1", proxy.port)])
+            if not sender.wait_for_count("[secure]", 2, 15):
+                raise SystemExit("Fan-out isolation sender did not authenticate both peers.\n"
+                                 + sender.snapshot())
+            if not receiver_a.wait_for("[secure]", 12) or not receiver_b.wait_for("[secure]", 12):
+                raise SystemExit("Fan-out isolation receivers did not authenticate the sender.")
+
+            marker = "AETHER_XI_FANOUT_ACK_ISOLATION"
+            sender.command("send all " + marker)
+            if not receiver_a.wait_for(marker, 8) or not receiver_b.wait_for(marker, 8):
+                raise SystemExit("Both fan-out recipients did not accept DATA.\nA:\n"
+                                 + receiver_a.snapshot() + "\nB:\n" + receiver_b.snapshot())
+            if not proxy.dropped.wait(8):
+                raise SystemExit("The proxy did not intercept the second recipient ACK.")
+            if not sender.wait_for("status=matched pending=1", 8):
+                raise SystemExit("The first recipient ACK did not leave exactly one obligation pending.\n"
+                                 + sender.snapshot())
+            ack_lines = [line for line in sender.snapshot().splitlines() if "[ack]" in line]
+            matched = [line for line in ack_lines if "status=matched" in line]
+            if len(matched) != 1 or "pending=1" not in matched[0]:
+                raise SystemExit("ACK from one recipient incorrectly cleared or duplicated another "
+                                 "recipient's state.\n" + sender.snapshot())
+            print("PASS: both peers accepted broadcast DATA; one ACK was withheld; the other "
+                  "ACK matched only its own peer-scoped obligation and left one pending.")
+        finally:
+            if sender is not None:
+                sender.close()
+            if proxy is not None:
+                proxy.close()
+            receiver_b.close()
+            receiver_a.close()
+
+
 if __name__ == "__main__":
     main()
     retry_after_lost_ack(str(Path("aether_xi").resolve()))
     retry_after_sender_restart(str(Path("aether_xi").resolve()))
     reject_corrupt_journal_records(str(Path("aether_xi").resolve()))
+    fanout_peer_ack_isolation(str(Path("aether_xi").resolve()))
