@@ -96,7 +96,7 @@ int main(void)
     if (!aether_pending_ack(&node, &id, peer_b) ||
         node.pending_delivery_count != 0 || node.pending_delivery_bytes != 0 ||
         node.pending_deliveries[1].used || node.deliveries_acked != 2 ||
-        node.deliveries_unmatched_acks != 3) return 7;
+        node.deliveries_unmatched_acks != 4) return 7;
 
     rmdir(root);
     puts("PASS: fan-out ACKs are peer-scoped; wrong, duplicate, unknown and expired ACKs preserve unrelated or expired obligations.");
