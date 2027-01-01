@@ -72,6 +72,19 @@ def main() -> None:
             if code != 200 or "output" not in json.loads(body):
                 raise SystemExit("Bridge command endpoint failed")
 
+            # A permitted first verb must not be able to smuggle a second
+            # native CLI command through the shared stdin stream.
+            injected = json.dumps({"command": "help\\nquit"}).encode()
+            code, body = request(web_port, "POST", "/api/command", injected,
+                                 {"Content-Type": "application/json",
+                                  "Origin": f"http://127.0.0.1:{web_port}"})
+            rejected = json.loads(body).get("output", [])
+            if code != 200 or not any("control characters" in line for line in rejected):
+                raise SystemExit("Bridge did not reject a multiline CLI injection")
+            code, body = request(web_port, "GET", "/api/status")
+            if code != 200 or json.loads(body).get("online") is not True:
+                raise SystemExit("Multiline command affected the native node process")
+
             code, _ = request(web_port, "POST", "/api/command", payload,
                               {"Content-Type": "application/json",
                                "Origin": "https://attacker.invalid"})
@@ -101,7 +114,7 @@ def main() -> None:
                 raise SystemExit("Bridge accepted a non-loopback Host header")
 
             print("PASS: bridge serves UI/status, accepts a same-origin CLI request, "
-                  "and rejects missing/foreign Origin, hostile Host, and non-JSON writes.")
+                  "and rejects multiline CLI injection, missing/foreign Origin, hostile Host, and non-JSON writes.")
         finally:
             if proc.poll() is None:
                 proc.send_signal(signal.SIGINT)
