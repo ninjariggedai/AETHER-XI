@@ -202,6 +202,21 @@ int main(void)
     rmdir(nested_dir);
     rmdir(parent_real);
 
+    /* A correctly authenticated peer may advertise a changed endpoint.
+     * The update must replace the old dial target and survive a restart. */
+    const char *updated_address = "203.0.113.77:4777";
+    aether_dht_insert(&node, trusted, updated_address, true);
+    memset(node.dht_buckets, 0, sizeof(node.dht_buckets));
+    if (aether_endpoint_load(&node) != 0) return 37;
+    bool updated = false;
+    for (size_t i = 0; i < node.dht_buckets[trusted_bucket].count; i++) {
+        AetherDHTContact *c = &node.dht_buckets[trusted_bucket].contacts[i];
+        if (sodium_memcmp(c->node_id, trusted, sizeof(trusted)) == 0)
+            updated = c->authenticated_endpoint &&
+                      strcmp(c->address, updated_address) == 0;
+    }
+    if (!updated) return 38;
+
     unlink(trusted_path);
     unlink(corrupt_path);
     unlink(linked_path);
