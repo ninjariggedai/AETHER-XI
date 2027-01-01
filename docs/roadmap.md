@@ -2,7 +2,7 @@
 
 This document is the authoritative status ledger for the public roadmap. A milestone is marked complete only when the corresponding implementation exists in the repository and its relevant automated checks pass. A design note, browser simulation, or planned interface is not implementation evidence.
 
-**Current verified baseline:** Native CI and GitHub Pages both passed for commit [b4e02af7c0](https://github.com/ninjariggedai/AETHER-XI/commit/b4e02af7c062433a0e6767dc5866141c5553baa7). This baseline includes the peer-scoped fan-out ACK regression. Later homepage lab and documentation changes are being revalidated.
+**Current verified evidence:** [Native CI](https://github.com/ninjariggedai/AETHER-XI/actions/runs/53119004723) passed for commit `b044346168`, including peer-scoped ACK-loss integration. [GitHub Pages](https://github.com/ninjariggedai/AETHER-XI/actions/runs/53119374612) passed for commit `7035d3d6d4` and publishes the interactive lab. Newer endpoint-update, journal-scan and recipient-disconnect regressions are awaiting CI.
 
 ## 1. Build and engineering foundation
 
