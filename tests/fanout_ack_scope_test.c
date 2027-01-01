@@ -22,6 +22,41 @@ int main(void)
     uint8_t peer_wrong[AETHER_NODE_ID_SIZE] = {0};
     peer_a[0] = 0xa1; peer_b[0] = 0xb2; peer_wrong[0] = 0xc3;
 
+    /* Exercise the exact ACK header/body gate used by the receive path.
+     * A peer identity alone is insufficient: session, AEAD marker, source
+     * and destination must all agree before pending state can be touched. */
+    AetherPeer ack_peer;
+    AetherFrame ack_frame;
+    const uint8_t marker = 1, bad_marker = 2;
+    memset(&ack_peer, 0, sizeof(ack_peer));
+    memset(&ack_frame, 0, sizeof(ack_frame));
+    ack_peer.session.established = true;
+    memcpy(ack_peer.node_id, peer_a, sizeof(peer_a));
+    memcpy(node.identity.public_key, peer_wrong, sizeof(peer_wrong));
+    memcpy(ack_frame.source, peer_a, sizeof(peer_a));
+    memcpy(ack_frame.dest, peer_wrong, sizeof(peer_wrong));
+    ack_frame.flags = AETHER_FLAG_ENCRYPTED;
+    if (!aether_ack_frame_valid(&node, &ack_peer, &ack_frame, &marker, 1))
+        return 8;
+    ack_frame.flags = 0;
+    if (aether_ack_frame_valid(&node, &ack_peer, &ack_frame, &marker, 1))
+        return 9;
+    ack_frame.flags = AETHER_FLAG_ENCRYPTED;
+    if (aether_ack_frame_valid(&node, &ack_peer, &ack_frame, NULL, 0) ||
+        aether_ack_frame_valid(&node, &ack_peer, &ack_frame, &bad_marker, 1))
+        return 10;
+    ack_frame.source[0] ^= 0xff;
+    if (aether_ack_frame_valid(&node, &ack_peer, &ack_frame, &marker, 1))
+        return 11;
+    ack_frame.source[0] ^= 0xff;
+    ack_frame.dest[0] ^= 0xff;
+    if (aether_ack_frame_valid(&node, &ack_peer, &ack_frame, &marker, 1))
+        return 12;
+    ack_frame.dest[0] ^= 0xff;
+    ack_peer.session.established = false;
+    if (aether_ack_frame_valid(&node, &ack_peer, &ack_frame, &marker, 1))
+        return 13;
+
     for (size_t i = 0; i < 2; i++) {
         AetherPendingDelivery *p = &node.pending_deliveries[i];
         p->used = true;
